@@ -1,0 +1,89 @@
+{
+  "_description": "Configuration for CODA model training script",
+  "_source": "Extracted from examples/scripts/model_training.py",
+  "_version": "1.0",
+
+  "training": {
+    "use_mock": false,
+    "experiment_name": "coda_training",
+    "max_epochs": 10,
+    "batch_size": 64,
+    "learning_rate": 0.001,
+    "patience": 5,
+    "min_delta": 0.0001,
+    "validation_split": 0.2,
+    "shuffle_data": true,
+    "random_seed": 42
+  },
+
+  "model": {
+    "architecture": "BassetBranched",
+    "input_length": 600,
+    "n_outputs": 3,
+    "filters": [300, 200, 200],
+    "kernel_sizes": [19, 11, 7],
+    "pool_sizes": [3, 4, 4],
+    "hidden_dims": [1000, 1000],
+    "dropout": 0.3,
+    "batchnorm": true
+  },
+
+  "optimization": {
+    "optimizer": "Adam",
+    "weight_decay": 0.0001,
+    "lr_scheduler": "ReduceLROnPlateau",
+    "lr_factor": 0.5,
+    "lr_patience": 3,
+    "gradient_clip_val": 1.0
+  },
+
+  "data": {
+    "augmentation": {
+      "use_reverse_complement": true,
+      "random_shift": true,
+      "shift_range": 50
+    },
+    "preprocessing": {
+      "normalize_targets": true,
+      "target_transform": "log1p"
+    }
+  },
+
+  "mock_training": {
+    "simulate_epochs": 3,
+    "loss_start": 2.5,
+    "loss_end": 0.8,
+    "val_loss_start": 2.8,
+    "val_loss_end": 1.0,
+    "add_noise": true,
+    "noise_factor": 0.1
+  },
+
+  "output": {
+    "save_model": true,
+    "save_checkpoints": true,
+    "checkpoint_frequency": 2,
+    "log_frequency": 100,
+    "save_predictions": false
+  },
+
+  "validation": {
+    "min_sequences": 100,
+    "max_sequence_length": 2000,
+    "required_columns": ["sequence", "K562", "HepG2", "SKNSH"],
+    "target_range": [0.0, 10.0]
+  },
+
+  "performance": {
+    "device": "auto",
+    "precision": 32,
+    "num_workers": 4,
+    "pin_memory": true
+  },
+
+  "paths": {
+    "model_output": "models/trained_model.tar.gz",
+    "checkpoint_dir": "checkpoints/",
+    "log_dir": "logs/"
+  }
+}

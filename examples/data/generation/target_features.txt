@@ -1,0 +1,5 @@
+# Target features for CODA sequence generation
+# Format: feature_index:description
+0:K562 (Erythroleukemia cell line)
+1:HepG2 (Hepatocellular carcinoma cell line)
+2:SKNSH (Neuroblastoma cell line)

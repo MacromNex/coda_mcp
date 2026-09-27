@@ -1,0 +1,79 @@
+{
+  "_description": "Configuration for CODA sequence generation script",
+  "_source": "Extracted from examples/scripts/sequence_generation.py",
+  "_version": "1.0",
+
+  "generation": {
+    "default_algorithm": "MockGeneration",
+    "target_feature": 0,
+    "length": 200,
+    "n_proposals": 100,
+    "energy_threshold": -0.5,
+    "use_mock_when_unavailable": true
+  },
+
+  "algorithms": {
+    "MockGeneration": {
+      "random_seed": 42,
+      "min_gc_content": 0.3,
+      "max_gc_content": 0.7,
+      "gc_variation_std": 0.1
+    },
+    "FastSeqProp": {
+      "n_steps": 200,
+      "learning_rate": 0.5,
+      "n_samples": 10,
+      "bending_factor": 1.0,
+      "a_min": -2.0,
+      "a_max": 6.0,
+      "batch_size": 256,
+      "max_attempts": 40
+    },
+    "SimulatedAnnealing": {
+      "n_steps": 2000,
+      "n_positions": 5,
+      "gamma": 0.501,
+      "bending_factor": 0.0,
+      "a_min": -2.0,
+      "a_max": 6.0,
+      "batch_size": 256,
+      "max_attempts": 40
+    }
+  },
+
+  "cell_types": {
+    "0": {
+      "name": "K562",
+      "description": "Chronic myelogenous leukemia cell line",
+      "preferred_gc_content": 0.45
+    },
+    "1": {
+      "name": "HepG2",
+      "description": "Hepatoblastoma cell line",
+      "preferred_gc_content": 0.55
+    },
+    "2": {
+      "name": "SKNSH",
+      "description": "Neuroblastoma cell line",
+      "preferred_gc_content": 0.50
+    }
+  },
+
+  "output": {
+    "format": "csv",
+    "include_metadata": true,
+    "sort_by_energy": true,
+    "include_gc_content": true
+  },
+
+  "validation": {
+    "min_length": 50,
+    "max_length": 2000,
+    "valid_nucleotides": "ATCG"
+  },
+
+  "paths": {
+    "model_default": "models/coda_model.tar.gz",
+    "output_default": "results/generated_sequences.csv"
+  }
+}

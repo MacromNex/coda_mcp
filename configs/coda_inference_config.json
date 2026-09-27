@@ -1,0 +1,39 @@
+{
+  "_description": "Configuration for CODA model inference script",
+  "_source": "Extracted from examples/scripts/model_inference.py",
+  "_version": "1.0",
+
+  "inference": {
+    "batch_size": 128,
+    "use_reverse_complement": true,
+    "target_length": 600,
+    "use_flanks": true
+  },
+
+  "output": {
+    "format": "csv",
+    "include_metadata": true,
+    "prediction_columns": [
+      "K562_prediction",
+      "HepG2_prediction",
+      "SKNSH_prediction"
+    ]
+  },
+
+  "validation": {
+    "min_sequence_length": 10,
+    "max_sequence_length": 2000,
+    "allowed_characters": "ATCGN",
+    "skip_invalid": true
+  },
+
+  "performance": {
+    "device": "auto",
+    "precision": "float32"
+  },
+
+  "paths": {
+    "model_default": "models/coda_model.tar.gz",
+    "output_default": "results/predictions.csv"
+  }
+}
