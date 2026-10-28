@@ -198,7 +198,8 @@ mamba run -p ./env python -m fastmcp dev src/server.py
 
 #### Model Inference
 ```bash
-./env_py3.7/bin/python scripts/coda_model_inference.py \
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_model_inference.py \
     --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
     --input examples/data/inference/sample_sequences.txt \
     --output results/predictions.csv
@@ -206,7 +207,8 @@ mamba run -p ./env python -m fastmcp dev src/server.py
 
 #### Sequence Generation
 ```bash
-./env_py3.7/bin/python scripts/coda_sequence_generation.py \
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_sequence_generation.py \
     --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
     --algorithm FastSeqProp \
     --length 200 \
@@ -255,7 +257,8 @@ bash examples/run_with_env.sh examples/scripts/model_training.py \
 
 ```bash
 # Run inference script (requires trained model)
-bash examples/run_with_env.sh examples/scripts/model_inference.py \
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    examples/scripts/model_inference.py \
     --model-path path/to/model.pt \
     --input-file examples/data/inference/sample_sequences.txt \
     --output-file results/predictions.csv
@@ -267,7 +270,8 @@ bash examples/run_with_env.sh examples/scripts/model_inference.py \
 
 ```bash
 # Run sequence generation (requires trained model)
-bash examples/run_with_env.sh examples/scripts/sequence_generation.py \
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    examples/scripts/sequence_generation.py \
     --model-path path/to/model.pt \
     --algorithm FastSeqProp \
     --target-feature 0 \

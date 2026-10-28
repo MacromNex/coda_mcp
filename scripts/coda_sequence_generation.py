@@ -63,6 +63,8 @@ ALGORITHM_CONFIGS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+REAL_GENERATION_LENGTH = 200
+
 _TORCH_ARANGE_LOCK = threading.Lock()
 
 
@@ -277,6 +279,15 @@ def run_coda_generation(
         }
     if length <= 0 or n_proposals <= 0:
         return {"status": "error", "message": "length and n_proposals must be positive"}
+    if algorithm != "MockGeneration" and length != REAL_GENERATION_LENGTH:
+        return {
+            "status": "error",
+            "message": (
+                f"{algorithm} requires length={REAL_GENERATION_LENGTH} "
+                "with the pinned Malinois model"
+            ),
+            "metadata": {"algorithm": algorithm},
+        }
 
     algorithm_config = {
         **ALGORITHM_CONFIGS[algorithm],

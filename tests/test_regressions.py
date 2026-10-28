@@ -104,6 +104,31 @@ def test_real_generation_fails_closed_without_boda(tmp_path, monkeypatch):
     assert result["metadata"]["algorithm"] == "FastSeqProp"
 
 
+def test_real_generation_rejects_unsupported_length(tmp_path, monkeypatch):
+    from scripts import coda_sequence_generation
+
+    model = tmp_path / "model.tar.gz"
+    model.write_bytes(b"not-used")
+    monkeypatch.setattr(
+        coda_sequence_generation,
+        "setup_boda_environment",
+        lambda: {
+            "available": True,
+            "generators_available": True,
+        },
+    )
+
+    result = coda_sequence_generation.run_coda_generation(
+        model_path=model,
+        algorithm="FastSeqProp",
+        length=60,
+        n_proposals=1,
+    )
+
+    assert result["status"] == "error"
+    assert "200" in result["message"]
+
+
 def test_inference_accepts_upstream_model_object(monkeypatch, tmp_path):
     import numpy as np
     import torch
@@ -409,6 +434,26 @@ def test_wrapper_remains_executable():
         check=True,
     ).stdout
     assert mode.startswith("100755 ")
+
+
+def test_gpu_cli_wrapper_uses_exclusive_scheduler():
+    wrapper = PROJECT / "examples" / "run_gpu_with_env.sh"
+    source = wrapper.read_text()
+
+    assert "CODA_GPU_SCHEDULER_ACTIVE=1" in source
+    assert "--project coda_mcp" in source
+    assert 'PROFILE="${CODA_GPU_PROFILE:-coda_mcp}"' in source
+    assert '--profile "$PROFILE"' in source
+    assert "--priority P0" in source
+    assert "with_gpu.py" in source
+    completed = subprocess.run(
+        ["bash", "-n", str(wrapper)],
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr
+    readme = (PROJECT / "README.md").read_text()
+    assert "run_gpu_with_env.sh" in readme
 
 
 def test_shipped_training_fixture_matches_upstream_schema():

@@ -19,14 +19,16 @@ This directory contains three standalone scripts that provide CODA (Chromatin Oc
 
 **Usage:**
 ```bash
-# Basic inference
-./env_py3.7/bin/python scripts/coda_model_inference.py \
+# Basic inference (uses the exclusive GPU queue)
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_model_inference.py \
     --model-path models/coda_model.tar.gz \
     --input sequences.txt \
     --output predictions.csv
 
 # Validate sequences only
-./env_py3.7/bin/python scripts/coda_model_inference.py \
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_model_inference.py \
     --model-path dummy.model \
     --sequences "ATCGATCGATCG" \
     --validate-only
@@ -50,8 +52,9 @@ This directory contains three standalone scripts that provide CODA (Chromatin Oc
     --n-proposals 100 \
     --target-feature 0
 
-# Use real algorithms (requires BODA)
-./env_py3.7/bin/python scripts/coda_sequence_generation.py \
+# Use real algorithms (requires BODA; length is 200 for the pinned model)
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_sequence_generation.py \
     --model-path models/coda_model.tar.gz \
     --algorithm FastSeqProp \
     --length 200 \
