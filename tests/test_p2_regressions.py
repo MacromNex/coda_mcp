@@ -160,6 +160,24 @@ def test_nested_training_config_supplies_runtime_defaults(tmp_path):
     assert result["metrics"]["epochs_completed"] == 1
 
 
+def test_nested_training_model_input_length_is_applied(tmp_path):
+    from scripts import coda_model_training
+
+    data = tmp_path / "train.tsv"
+    data.write_text(
+        "sequence\tactivity\n" + ("ACGT" * 50) + "\t0.2\n",
+    )
+    result = coda_model_training.run_coda_training(
+        data_file=data,
+        output_dir=tmp_path / "out",
+        training_mode="mock",
+        config={"model": {"input_length": 320}},
+    )
+
+    assert result["status"] == "success"
+    assert result["metadata"]["config"]["padded_seq_len"] == 320
+
+
 def test_job_manager_reconciles_jobs_left_running_by_restart(tmp_path):
     from src.jobs.manager import JobManager
 

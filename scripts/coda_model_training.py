@@ -242,6 +242,8 @@ def run_coda_training(
     merged = {**DEFAULT_CONFIG, **config_sections}
     if "learning_rate" in config_sections and "lr" not in config_sections:
         merged["lr"] = config_sections["learning_rate"]
+    if "input_length" in config_sections and "padded_seq_len" not in config_sections:
+        merged["padded_seq_len"] = config_sections["input_length"]
     try:
         data_path = validate_input_file(data_file)
         output_path = validate_output_directory(output_dir)
