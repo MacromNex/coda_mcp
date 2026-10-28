@@ -49,8 +49,10 @@ mamba create -p ./env_py3.7 python=3.7.12 -y
 ### 2. Quick Test
 
 ```bash
-# Test the server with the pinned environments
+# Run the full MCP test suite in the modern environment
 ./env/bin/python -m pytest -q
+
+# Run the standalone server smoke test in the modern environment
 ./env/bin/python test_server.py
 
 # Start development server
@@ -245,40 +247,45 @@ print(df.head())
 ### Example 2: Model Training (Standalone Script)
 
 ```bash
-# Activate environment and run training script
-bash examples/run_with_env.sh examples/scripts/model_training.py \
+# Real training must use the exclusive GPU queue. This smoke run uses the
+# schema-valid fixture and completes in one epoch.
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_model_training.py \
     --data-file examples/data/training/minimal_train.tsv \
     --output-dir results/training \
+    --training-mode real \
     --max-epochs 1 \
-    --batch-size 32
+    --batch-size 2 \
+    --accelerator gpu \
+    --json
 ```
 
 ### Example 3: Model Inference (Standalone Script)
 
 ```bash
-# Run inference script (requires trained model)
+# Run real inference with the official Malinois artifact.
 CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
-    examples/scripts/model_inference.py \
-    --model-path path/to/model.pt \
-    --input-file examples/data/inference/sample_sequences.txt \
-    --output-file results/predictions.csv
-
-# Script structure and CLI working - needs pre-trained model for full test
+    scripts/coda_model_inference.py \
+    --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
+    --input examples/data/inference/sample_sequences.txt \
+    --output results/predictions.csv \
+    --json
 ```
 
 ### Example 4: Sequence Generation (Standalone Script)
 
 ```bash
-# Run sequence generation (requires trained model)
+# Run real FastSeqProp generation with the official Malinois artifact.
 CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
-    examples/scripts/sequence_generation.py \
-    --model-path path/to/model.pt \
+    scripts/coda_sequence_generation.py \
+    --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
     --algorithm FastSeqProp \
     --target-feature 0 \
     --length 200 \
-    --output-file results/generated.csv
-
-# Script structure and CLI working - needs BODA generators module fix
+    --n-proposals 2 \
+    --energy-threshold -0.3 \
+    --output results/generated.csv \
+    --json
 ```
 
 ### Troubleshooting
@@ -292,18 +299,24 @@ If you encounter issues:
 
 ## Usage Examples (MCP Server Mode)
 
+The snippets below run inside an `async` function with an active
+`await Client(...)` connection. Use `await client.call_tool(...)` and read
+structured values from `result.data`.
+
 ### 1. Training a New Model
 
 ```python
+import asyncio
+
 # `client` is an MCP client connected to src/server.py
-result = client.call_tool("submit_coda_model_training", {
+result = await client.call_tool("submit_coda_model_training", {
     "data_file": "examples/data/training/minimal_train.tsv",
     "output_dir": "results/my_model",
     "batch_size": 8,
     "max_epochs": 1,
 })
 
-print(f"Training submitted: {result['status']}, job={result['job_id']}")
+print(f"Training submitted: {result.data['status']}, job={result.data['job_id']}")
 ```
 
 ### 2. Batch Sequence Prediction
@@ -317,7 +330,7 @@ sequences = [
 ]
 
 # Run inference
-result = client.call_tool("predict_dna_activity", {
+result = await client.call_tool("predict_dna_activity", {
     "model_path": "/data1024/macromnex/evidence/coda_mcp/artifacts/"
                   "malinois_artifacts__20211113_021200__287348.tar.gz",
     "sequences": sequences,
@@ -326,7 +339,7 @@ result = client.call_tool("predict_dna_activity", {
 })
 
 # Access predictions
-for pred in result['predictions']:
+for pred in result.data['predictions']:
     print(f"Sequence: {pred['sequence'][:50]}...")
     print(f"K562: {pred['K562_prediction']:.3f}")
     print(f"HepG2: {pred['HepG2_prediction']:.3f}")
@@ -337,7 +350,7 @@ for pred in result['predictions']:
 
 ```python
 # Generate sequences optimized for K562 cells
-result = client.call_tool("generate_dna_sequences", {
+result = await client.call_tool("generate_dna_sequences", {
     "algorithm": "FastSeqProp",
     "model_path": "/data1024/macromnex/evidence/coda_mcp/artifacts/"
                   "malinois_artifacts__20211113_021200__287348.tar.gz",
@@ -348,7 +361,7 @@ result = client.call_tool("generate_dna_sequences", {
 })
 
 # Get best sequences
-sequences = result['sequences'][:10]  # Top 10 sequences
+sequences = result.data['sequences'][:10]  # Top 10 sequences
 for seq in sequences:
     print(f"Sequence: {seq['sequence']}")
     print(f"Energy: {seq['energy']:.3f}")
@@ -358,15 +371,21 @@ for seq in sequences:
 
 ```python
 # Submit work, then poll and retrieve verified artifacts.
-submitted = client.call_tool("submit_dna_sequence_generation", {
+submitted = await client.call_tool("submit_dna_sequence_generation", {
     "algorithm": "MockGeneration",
     "target_feature": 0,
     "length": 200,
     "n_proposals": 2,
     "output_dir": "results/generation",
 })
-status = client.call_tool("get_job_status", {"job_id": submitted["job_id"]})
-result = client.call_tool("get_job_result", {"job_id": submitted["job_id"]})
+job_id = submitted.data["job_id"]
+while True:
+    status = (await client.call_tool("get_job_status", {"job_id": job_id})).data
+    if status["status"] in {"completed", "failed", "cancelled"}:
+        break
+    await asyncio.sleep(0.5)
+result = (await client.call_tool("get_job_result", {"job_id": job_id})).data
+print(status, result)
 ```
 
 ## Available MCP Tools
@@ -560,14 +579,19 @@ coda_mcp/
 ### Testing
 
 ```bash
-# Test MCP tools
-cd examples/scripts
-python -c "from model_training import *; print('Training tools OK')"
-python -c "from model_inference import *; print('Inference tools OK')"
-python -c "from sequence_generation import *; print('Generation tools OK')"
+# Test the maintained MCP tools
+./env/bin/python -m pytest -q
 
-# Test with demo data
-python model_training.py --data-file ../data/training/dummy_train.tsv --output-dir test_output --max-epochs 2
+# Run a real one-epoch training smoke test through the GPU queue
+CODA_BODA_PYTHON=./env_py3.7/bin/python bash examples/run_gpu_with_env.sh \
+    scripts/coda_model_training.py \
+    --data-file examples/data/training/minimal_train.tsv \
+    --output-dir results/training-smoke \
+    --training-mode real \
+    --max-epochs 1 \
+    --batch-size 2 \
+    --accelerator gpu \
+    --json
 ```
 
 ## Contributing

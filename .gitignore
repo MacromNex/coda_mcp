@@ -16,6 +16,7 @@ templates/
 .gemini/
 repo/
 /jobs/
+/artifacts/
 output/
 test_output/
 logs/
