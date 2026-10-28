@@ -1,14 +1,32 @@
-"""Job management for long-running tasks in CODA MCP server."""
+"""Job management for long-running CODA tasks."""
 
-import uuid
+from __future__ import annotations
+
 import json
+import os
+import re
+import signal
 import subprocess
+import sys
 import threading
-from pathlib import Path
+import uuid
+import csv
 from datetime import datetime
-from typing import Optional, Dict, Any
 from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional
+
 from loguru import logger
+
+
+JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{8}$")
+TERMINAL_STATUSES = {
+    "completed",
+    "failed",
+    "cancelled",
+    "timeout",
+}
+
 
 class JobStatus(Enum):
     PENDING = "pending"
@@ -17,35 +35,73 @@ class JobStatus(Enum):
     FAILED = "failed"
     CANCELLED = "cancelled"
 
-class JobManager:
-    """Manages asynchronous job execution."""
 
-    def __init__(self, jobs_dir: Path = None):
-        self.jobs_dir = jobs_dir or Path(__file__).parent.parent.parent / "jobs"
+class JobManager:
+    """Persist job metadata and execute each job in a child process."""
+
+    def __init__(
+        self,
+        jobs_dir: Optional[Path] = None,
+        interpreter: Optional[str] = None,
+    ):
+        self.jobs_dir = Path(
+            jobs_dir
+            or os.environ.get(
+                "CODA_JOBS_DIR",
+                Path(__file__).parent.parent.parent / "jobs",
+            )
+        )
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
+        project_root = Path(__file__).resolve().parents[2]
+        project_python = project_root / "env_py3.7" / "bin" / "python"
+        audited_python = Path(
+            os.environ.get(
+                "CODA_AUDITED_BODA_PYTHON",
+                "/data1024/macromnex/runtime/coda_mcp/env_py3.7/bin/python",
+            )
+        )
+        configured = interpreter or os.environ.get("CODA_SCRIPT_PYTHON")
+        candidates = (
+            [Path(configured)]
+            if configured
+            else [project_python, audited_python]
+        )
+        selected = next(
+            (candidate for candidate in candidates if candidate.is_file()),
+            None,
+        )
+        if selected is None:
+            raise FileNotFoundError(
+                "No audited BODA interpreter found; set CODA_SCRIPT_PYTHON"
+            )
+        self.interpreter = str(selected)
+        self.allowed_root = Path(
+            os.environ.get("CODA_ALLOWED_ROOT", "/data1024/macromnex")
+        )
+        self.scheduler = os.environ.get(
+            "CODA_GPU_SCHEDULER",
+            "/data1024/macromnex/runtime/gpu/with_gpu.py",
+        )
+        self.scheduler_python = os.environ.get(
+            "CODA_SCHEDULER_PYTHON", sys.executable
+        )
         self._running_jobs: Dict[str, subprocess.Popen] = {}
+        self._state_lock = threading.RLock()
 
     def submit_job(
         self,
         script_path: str,
         args: Dict[str, Any],
-        job_name: str = None
+        job_name: Optional[str] = None,
+        expected_outputs: Optional[Iterable[str]] = None,
+        interpreter: Optional[str] = None,
+        gpu: bool = False,
+        timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Submit a new job for background execution.
-
-        Args:
-            script_path: Path to the script to run
-            args: Arguments to pass to the script
-            job_name: Optional name for the job
-
-        Returns:
-            Dict with job_id and status
-        """
-        job_id = str(uuid.uuid4())[:8]
+        job_id = uuid.uuid4().hex[:8]
         job_dir = self.jobs_dir / job_id
-        job_dir.mkdir(parents=True, exist_ok=True)
+        job_dir.mkdir(parents=True, exist_ok=False)
 
-        # Save job metadata
         metadata = {
             "job_id": job_id,
             "job_name": job_name or f"job_{job_id}",
@@ -55,224 +111,435 @@ class JobManager:
             "submitted_at": datetime.now().isoformat(),
             "started_at": None,
             "completed_at": None,
-            "error": None
+            "error": None,
+            "expected_outputs": [str(path) for path in (expected_outputs or [])],
+            "interpreter": interpreter or self.interpreter,
+            "gpu": gpu,
+            "timeout_seconds": timeout_seconds,
         }
-
         self._save_metadata(job_id, metadata)
-
-        # Start job in background
-        self._start_job(job_id, script_path, args, job_dir)
-
+        self._start_job(job_id, script_path, args, job_dir, metadata)
         return {
             "status": "submitted",
             "job_id": job_id,
-            "message": f"Job submitted. Use get_job_status('{job_id}') to check progress."
+            "message": f"Job submitted. Use get_job_status('{job_id}') to check progress.",
         }
 
-    def _start_job(self, job_id: str, script_path: str, args: Dict, job_dir: Path):
-        """Start job execution in background thread."""
-        def run_job():
-            metadata = self._load_metadata(job_id)
-            metadata["status"] = JobStatus.RUNNING.value
-            metadata["started_at"] = datetime.now().isoformat()
-            self._save_metadata(job_id, metadata)
+    def _build_command(
+        self,
+        script_path: str,
+        args: Dict[str, Any],
+        gpu: bool = False,
+        interpreter: Optional[str] = None,
+        timeout_seconds: Optional[float] = None,
+    ) -> list[str]:
+        executable = interpreter or self.interpreter
+        command = [executable, str(script_path)]
+        for key, value in args.items():
+            if value is None:
+                continue
+            flag = f"--{key.replace('_', '-')}"
+            if isinstance(value, bool):
+                if value:
+                    command.append(flag)
+                continue
+            command.extend([flag, str(value)])
 
+        if not gpu:
+            return command
+        if not Path(self.scheduler).is_file():
+            raise FileNotFoundError(f"GPU scheduler not found: {self.scheduler}")
+        return [
+            self.scheduler_python,
+            self.scheduler,
+            "run",
+            "--project",
+            "coda_mcp",
+            "--profile",
+            "coda_mcp",
+            "--priority",
+            "P0",
+            "--timeout",
+            str(timeout_seconds or 2700),
+            "--",
+            *command,
+        ]
+
+    def _start_job(
+        self,
+        job_id: str,
+        script_path: str,
+        args: Dict[str, Any],
+        job_dir: Path,
+        metadata: Dict[str, Any],
+    ) -> None:
+        def run_job() -> None:
+            with self._state_lock:
+                current = self._load_metadata(job_id)
+                if not current or current.get("status") in TERMINAL_STATUSES:
+                    return
+                current["status"] = JobStatus.RUNNING.value
+                current["started_at"] = datetime.now().isoformat()
+                self._save_metadata(job_id, current)
+                metadata = current
+
+            log_file = job_dir / "job.log"
             try:
-                # Build command
-                cmd = ["python", script_path]
-                for key, value in args.items():
-                    if value is not None:
-                        # Handle boolean flags
-                        if isinstance(value, bool):
-                            if value:
-                                cmd.append(f"--{key}")
-                        else:
-                            cmd.extend([f"--{key}", str(value)])
-
-                # Set output paths
-                if "output_dir" in args:
-                    output_dir = Path(args["output_dir"])
-                    output_dir.mkdir(parents=True, exist_ok=True)
-                else:
-                    output_file = job_dir / "output.csv"
-                    cmd.extend(["--output", str(output_file)])
-
-                # Run script
-                log_file = job_dir / "job.log"
-                with open(log_file, 'w') as log:
+                command = self._build_command(
+                    script_path=script_path,
+                    args=args,
+                    gpu=bool(metadata.get("gpu")),
+                    interpreter=metadata.get("interpreter"),
+                    timeout_seconds=metadata.get("timeout_seconds"),
+                )
+                env = self._job_environment(gpu=bool(metadata.get("gpu")))
+                with log_file.open("w") as log:
                     process = subprocess.Popen(
-                        cmd,
+                        command,
                         stdout=log,
                         stderr=subprocess.STDOUT,
-                        cwd=str(Path(script_path).parent.parent)
+                        cwd=str(Path(script_path).parent.parent),
+                        env=env,
+                        start_new_session=True,
                     )
-                    self._running_jobs[job_id] = process
-                    process.wait()
+                    with self._state_lock:
+                        self._running_jobs[job_id] = process
+                    try:
+                        process.wait(timeout=metadata.get("timeout_seconds"))
+                    except subprocess.TimeoutExpired:
+                        os.killpg(process.pid, signal.SIGTERM)
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        self._finish_job(
+                            job_id,
+                            "timeout",
+                            "Job exceeded timeout",
+                        )
+                        return
 
-                # Update status
-                if process.returncode == 0:
-                    metadata["status"] = JobStatus.COMPLETED.value
-                else:
-                    metadata["status"] = JobStatus.FAILED.value
-                    metadata["error"] = f"Process exited with code {process.returncode}"
+                if process.returncode != 0:
+                    self._finish_job(
+                        job_id,
+                        JobStatus.FAILED.value,
+                        f"Process exited with code {process.returncode}",
+                    )
+                    return
 
-            except Exception as e:
-                metadata["status"] = JobStatus.FAILED.value
-                metadata["error"] = str(e)
-                logger.error(f"Job {job_id} failed: {e}")
-
+                artifact_errors = self._artifact_errors(metadata)
+                if artifact_errors:
+                    self._finish_job(
+                        job_id,
+                        JobStatus.FAILED.value,
+                        "Invalid artifacts: " + "; ".join(artifact_errors),
+                    )
+                    return
+                self._finish_job(job_id, JobStatus.COMPLETED.value)
+            except Exception as exc:
+                self._finish_job(job_id, JobStatus.FAILED.value, str(exc))
+                logger.error(f"Job {job_id} failed: {exc}")
             finally:
-                metadata["completed_at"] = datetime.now().isoformat()
-                self._save_metadata(job_id, metadata)
-                self._running_jobs.pop(job_id, None)
+                with self._state_lock:
+                    current = self._load_metadata(job_id)
+                    if (
+                        current
+                        and current.get("status") in TERMINAL_STATUSES
+                        and not current.get("completed_at")
+                    ):
+                        current["completed_at"] = datetime.now().isoformat()
+                        self._save_metadata(job_id, current)
+                    self._running_jobs.pop(job_id, None)
 
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
 
+    @staticmethod
+    def _job_environment(gpu: bool) -> Dict[str, str]:
+        env = os.environ.copy()
+        env.setdefault("TMPDIR", "/data1024/macromnex/tmp/coda_mcp")
+        if gpu:
+            env["CODA_USE_GPU"] = "1"
+            env["CODA_GPU_SCHEDULER_ACTIVE"] = "1"
+        return env
+
+    def _missing_outputs(self, metadata: Dict[str, Any]) -> list[str]:
+        expected = metadata.get("expected_outputs") or []
+        if not expected:
+            return ["no expected artifacts declared"]
+        missing = []
+        for value in expected:
+            path = Path(value)
+            if not path.is_file() or path.stat().st_size == 0:
+                missing.append(str(path))
+        return missing
+
+    def _artifact_errors(self, metadata: Dict[str, Any]) -> list[str]:
+        missing = self._missing_outputs(metadata)
+        if missing:
+            return ["missing or empty artifact: " + path for path in missing]
+
+        errors = []
+        for value in metadata.get("expected_outputs") or []:
+            try:
+                path = self._contained_path(value, self.allowed_root)
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            if path.suffix.lower() == ".csv":
+                try:
+                    with path.open(newline="") as handle:
+                        reader = csv.reader(handle)
+                        header = next(reader, [])
+                        if "sequence" not in header:
+                            errors.append(
+                                f"CSV artifact lacks sequence column: {path}"
+                            )
+                            continue
+                        if next(reader, None) is None:
+                            errors.append(f"CSV artifact has no data rows: {path}")
+                except (OSError, UnicodeError, csv.Error) as exc:
+                    errors.append(f"unreadable CSV artifact {path}: {exc}")
+        return errors
+
     def get_job_status(self, job_id: str) -> Dict[str, Any]:
-        """Get status of a submitted job."""
         metadata = self._load_metadata(job_id)
         if not metadata:
-            return {"status": "error", "error": f"Job {job_id} not found"}
-
+            return self._invalid_or_missing(job_id)
         result = {
             "job_id": job_id,
             "job_name": metadata.get("job_name"),
             "status": metadata["status"],
             "submitted_at": metadata.get("submitted_at"),
             "started_at": metadata.get("started_at"),
-            "completed_at": metadata.get("completed_at")
+            "completed_at": metadata.get("completed_at"),
         }
-
-        if metadata["status"] == JobStatus.FAILED.value:
-            result["error"] = metadata.get("error")
-
+        if metadata.get("error"):
+            result["error"] = metadata["error"]
         return result
 
     def get_job_result(self, job_id: str) -> Dict[str, Any]:
-        """Get results of a completed job."""
         metadata = self._load_metadata(job_id)
         if not metadata:
-            return {"status": "error", "error": f"Job {job_id} not found"}
-
+            return self._invalid_or_missing(job_id)
         if metadata["status"] != JobStatus.COMPLETED.value:
+            result = {
+                "status": "error",
+                "error": f"Job not completed. Current status: {metadata['status']}",
+            }
+            if metadata.get("error"):
+                result["error"] = f"{result['error']}: {metadata['error']}"
+            return result
+
+        missing = self._missing_outputs(metadata)
+        if missing:
             return {
                 "status": "error",
-                "error": f"Job not completed. Current status: {metadata['status']}"
+                "error": "Missing or empty artifacts: " + ", ".join(missing),
+            }
+        artifact_errors = self._artifact_errors(metadata)
+        if artifact_errors:
+            return {
+                "status": "error",
+                "error": "Invalid artifacts: " + "; ".join(artifact_errors),
             }
 
-        # Load output
-        job_dir = self.jobs_dir / job_id
-
-        # Try to find output files
         output_files = {}
-        for output_file in job_dir.iterdir():
-            if output_file.suffix in ['.csv', '.json', '.txt', '.log']:
-                if output_file.name != 'metadata.json' and output_file.name != 'job.log':
-                    try:
-                        if output_file.suffix == '.csv':
-                            # For CSV files, return path and basic info
-                            output_files[output_file.stem] = {
-                                "path": str(output_file),
-                                "size": output_file.stat().st_size,
-                                "type": "csv"
-                            }
-                        elif output_file.suffix == '.json':
-                            # For JSON files, load content
-                            with open(output_file) as f:
-                                output_files[output_file.stem] = json.load(f)
-                    except Exception as e:
-                        logger.warning(f"Failed to load output file {output_file}: {e}")
+        parsed_result = None
+        for value in metadata["expected_outputs"]:
+            path = Path(value)
+            if path.suffix == ".json":
+                try:
+                    parsed_result = json.loads(path.read_text())
+                except (OSError, json.JSONDecodeError) as exc:
+                    return {
+                        "status": "error",
+                        "error": f"Invalid JSON artifact {path}: {exc}",
+                    }
+                if isinstance(parsed_result, dict):
+                    if parsed_result.get("status") not in (None, "success"):
+                        return {
+                            "status": "error",
+                            "error": (
+                                "JSON artifact reports failure: "
+                                f"{parsed_result.get('status')}"
+                            ),
+                        }
+            output_files[path.name] = {
+                "path": str(path),
+                "size": path.stat().st_size,
+            }
 
-        return {
+        result = {
             "status": "success",
             "job_id": job_id,
             "output_files": output_files,
-            "job_dir": str(job_dir)
+            "result": parsed_result,
+            "job_dir": str(self.jobs_dir / job_id),
         }
+        if isinstance(parsed_result, dict):
+            for key in ("training_mode", "artifact_kind"):
+                if key in parsed_result:
+                    result[key] = parsed_result[key]
+        return result
 
     def get_job_log(self, job_id: str, tail: int = 50) -> Dict[str, Any]:
-        """Get log output from a job."""
-        job_dir = self.jobs_dir / job_id
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            return {"status": "error", "error": f"Invalid job id: {job_id}"}
+        job_dir = self._safe_job_dir(job_id)
+        if job_dir is None:
+            return {"status": "error", "error": f"Unsafe job id: {job_id}"}
         log_file = job_dir / "job.log"
-
-        if not log_file.exists():
+        if log_file.is_symlink():
+            return {"status": "error", "error": f"Unsafe job log: {job_id}"}
+        if not log_file.is_file():
             return {"status": "error", "error": f"Log not found for job {job_id}"}
-
+        if tail < 0:
+            return {"status": "error", "error": "tail must be nonnegative"}
         try:
-            with open(log_file) as f:
-                lines = f.readlines()
-
-            return {
-                "status": "success",
-                "job_id": job_id,
-                "log_lines": lines[-tail:] if tail else lines,
-                "total_lines": len(lines)
-            }
-        except Exception as e:
-            return {"status": "error", "error": f"Failed to read log: {e}"}
+            lines = log_file.read_text(errors="replace").splitlines(keepends=True)
+        except OSError as exc:
+            return {"status": "error", "error": f"Failed to read log: {exc}"}
+        return {
+            "status": "success",
+            "job_id": job_id,
+            "log_lines": lines[-tail:] if tail else lines,
+            "total_lines": len(lines),
+        }
 
     def cancel_job(self, job_id: str) -> Dict[str, Any]:
-        """Cancel a running job."""
-        if job_id in self._running_jobs:
-            process = self._running_jobs[job_id]
-            process.terminate()
-
-            # Wait a moment then kill if necessary
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            return {"status": "error", "error": f"Invalid job id: {job_id}"}
+        with self._state_lock:
+            process = self._running_jobs.get(job_id)
+            if process is None:
+                return {"status": "error", "error": f"Job {job_id} not running"}
             metadata = self._load_metadata(job_id)
-            if metadata:
+            if metadata and metadata.get("status") not in TERMINAL_STATUSES:
                 metadata["status"] = JobStatus.CANCELLED.value
                 metadata["completed_at"] = datetime.now().isoformat()
+                metadata["error"] = "Cancelled by request"
                 self._save_metadata(job_id, metadata)
 
-            return {"status": "success", "message": f"Job {job_id} cancelled"}
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
-        return {"status": "error", "error": f"Job {job_id} not running"}
+        return {"status": "success", "message": f"Job {job_id} cancelled"}
 
     def list_jobs(self, status: Optional[str] = None) -> Dict[str, Any]:
-        """List all jobs, optionally filtered by status."""
         jobs = []
         for job_dir in self.jobs_dir.iterdir():
-            if job_dir.is_dir():
-                metadata = self._load_metadata(job_dir.name)
-                if metadata:
-                    if status is None or metadata["status"] == status:
-                        jobs.append({
-                            "job_id": metadata["job_id"],
-                            "job_name": metadata.get("job_name"),
-                            "status": metadata["status"],
-                            "submitted_at": metadata.get("submitted_at"),
-                            "script": metadata.get("script", "").split("/")[-1]  # Just filename
-                        })
-
-        # Sort by submission time (newest first)
-        jobs.sort(key=lambda x: x.get("submitted_at", ""), reverse=True)
-
+            if (
+                job_dir.is_symlink()
+                or not job_dir.is_dir()
+                or not JOB_ID_PATTERN.fullmatch(job_dir.name)
+            ):
+                continue
+            metadata = self._load_metadata(job_dir.name)
+            if metadata and (status is None or metadata["status"] == status):
+                jobs.append(
+                    {
+                        "job_id": metadata["job_id"],
+                        "job_name": metadata.get("job_name"),
+                        "status": metadata["status"],
+                        "submitted_at": metadata.get("submitted_at"),
+                        "script": Path(metadata.get("script", "")).name,
+                    }
+                )
+        jobs.sort(key=lambda item: item.get("submitted_at", ""), reverse=True)
         return {"status": "success", "jobs": jobs, "total": len(jobs)}
 
-    def _save_metadata(self, job_id: str, metadata: Dict):
-        """Save job metadata to disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
-        meta_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(meta_file, 'w') as f:
-            json.dump(metadata, f, indent=2)
+    def _save_metadata(self, job_id: str, metadata: Dict) -> None:
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            raise ValueError(f"Invalid job id: {job_id}")
+        job_dir = self._safe_job_dir(job_id)
+        if job_dir is None:
+            raise ValueError(f"Unsafe job directory: {job_id}")
+        path = job_dir / "metadata.json"
+        if path.is_symlink():
+            raise ValueError(f"Unsafe metadata path: {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        if temp.is_symlink():
+            raise ValueError(f"Unsafe metadata temp path: {temp}")
+        temp.write_text(json.dumps(metadata, indent=2) + "\n")
+        temp.replace(path)
 
     def _load_metadata(self, job_id: str) -> Optional[Dict]:
-        """Load job metadata from disk."""
-        meta_file = self.jobs_dir / job_id / "metadata.json"
-        if meta_file.exists():
-            try:
-                with open(meta_file) as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error(f"Failed to load metadata for job {job_id}: {e}")
-                return None
-        return None
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            return None
+        job_dir = self._safe_job_dir(job_id)
+        if job_dir is None:
+            return None
+        path = job_dir / "metadata.json"
+        if path.is_symlink():
+            logger.error(f"Refusing symlinked metadata path for job {job_id}")
+            return None
+        if not path.is_file():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.error(f"Failed to load metadata for job {job_id}: {exc}")
+            return None
 
-# Global job manager instance
+    def _safe_job_dir(self, job_id: str) -> Optional[Path]:
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            return None
+        job_dir = self.jobs_dir / job_id
+        if job_dir.is_symlink():
+            return None
+        try:
+            root = self.jobs_dir.resolve(strict=True)
+            resolved = job_dir.resolve(strict=False)
+        except OSError:
+            return None
+        if resolved != root and root not in resolved.parents:
+            return None
+        return job_dir
+
+    @staticmethod
+    def _contained_path(path_value: str, root_value: Path) -> Path:
+        root = Path(root_value).resolve()
+        candidate = Path(path_value).expanduser()
+        absolute = candidate if candidate.is_absolute() else Path.cwd() / candidate
+        if absolute.is_symlink():
+            raise ValueError(f"artifact path uses a symlink: {absolute}")
+        resolved = absolute.resolve(strict=False)
+        if resolved != root and root not in resolved.parents:
+            raise ValueError(f"artifact path escapes allowed root: {absolute}")
+        current = absolute
+        while current != root and root in current.parents:
+            if current.is_symlink():
+                raise ValueError(f"artifact path uses a symlink: {current}")
+            current = current.parent
+        return resolved
+
+    def _finish_job(
+        self,
+        job_id: str,
+        status: str,
+        error: Optional[str] = None,
+    ) -> None:
+        with self._state_lock:
+            current = self._load_metadata(job_id)
+            if not current or current.get("status") in TERMINAL_STATUSES:
+                return
+            current["status"] = status
+            current["error"] = error
+            current["completed_at"] = datetime.now().isoformat()
+            self._save_metadata(job_id, current)
+
+    @staticmethod
+    def _invalid_or_missing(job_id: str) -> Dict[str, Any]:
+        if not JOB_ID_PATTERN.fullmatch(job_id):
+            return {"status": "error", "error": f"Invalid job id: {job_id}"}
+        return {"status": "error", "error": f"Job {job_id} not found"}
+
+
 job_manager = JobManager()

@@ -20,13 +20,13 @@ This directory contains three standalone scripts that provide CODA (Chromatin Oc
 **Usage:**
 ```bash
 # Basic inference
-python scripts/coda_model_inference.py \
+./env_py3.7/bin/python scripts/coda_model_inference.py \
     --model-path models/coda_model.tar.gz \
     --input sequences.txt \
     --output predictions.csv
 
 # Validate sequences only
-python scripts/coda_model_inference.py \
+./env_py3.7/bin/python scripts/coda_model_inference.py \
     --model-path dummy.model \
     --sequences "ATCGATCGATCG" \
     --validate-only
@@ -44,14 +44,14 @@ python scripts/coda_model_inference.py \
 **Usage:**
 ```bash
 # Generate sequences with mock algorithm
-python scripts/coda_sequence_generation.py \
+./env_py3.7/bin/python scripts/coda_sequence_generation.py \
     --algorithm MockGeneration \
     --length 200 \
     --n-proposals 100 \
     --target-feature 0
 
 # Use real algorithms (requires BODA)
-python scripts/coda_sequence_generation.py \
+./env_py3.7/bin/python scripts/coda_sequence_generation.py \
     --model-path models/coda_model.tar.gz \
     --algorithm FastSeqProp \
     --length 200 \
@@ -70,13 +70,13 @@ python scripts/coda_sequence_generation.py \
 **Usage:**
 ```bash
 # Real training (requires BODA and training data)
-python scripts/coda_model_training.py \
-    --data-file examples/data/training/train.tsv \
+./env_py3.7/bin/python scripts/coda_model_training.py \
+    --data-file examples/data/training/minimal_train.tsv \
     --output-dir models/new_model \
     --training-mode real
 
 # Mock training for testing
-python scripts/coda_model_training.py \
+./env_py3.7/bin/python scripts/coda_model_training.py \
     --data-file dummy_data.tsv \
     --output-dir test_output \
     --training-mode mock
@@ -92,7 +92,7 @@ Each script can be configured using JSON files in the `configs/` directory:
 
 **Example with config file:**
 ```bash
-python scripts/coda_model_inference.py \
+./env_py3.7/bin/python scripts/coda_model_inference.py \
     --config configs/coda_inference_config.json \
     --model-path model.tar.gz \
     --input sequences.txt
@@ -115,8 +115,8 @@ pytorch-lightning  # For training functionality
 
 ### Dependency Handling
 - **Lazy Loading:** BODA libraries are only imported when needed
-- **Graceful Fallback:** Mock implementations when dependencies are missing
-- **Clear Error Messages:** Informative messages about missing components
+- **Fail Closed:** Real algorithms return a clear error when BODA is unavailable
+- **Explicit Mock Mode:** Mock generation/training only runs when requested by name
 
 ## Shared Library
 
@@ -142,7 +142,7 @@ The `lib/` directory contains shared utilities to eliminate code duplication:
 
 3. **Verify Installation:**
    ```bash
-   python scripts/coda_sequence_generation.py --algorithm MockGeneration --length 50
+   ./env/bin/python scripts/coda_sequence_generation.py --algorithm MockGeneration --length 50
    ```
 
 ## Error Handling
@@ -151,7 +151,7 @@ All scripts provide comprehensive error handling:
 
 - **Missing Files:** Clear messages for missing models or data files
 - **Invalid Sequences:** Validation with detailed error reporting
-- **Dependency Issues:** Graceful fallback to mock implementations
+- **Dependency Issues:** Explicit errors for unavailable real BODA components
 - **Configuration Errors:** Informative messages about parameter issues
 
 ## Testing
@@ -159,20 +159,20 @@ All scripts provide comprehensive error handling:
 ### Quick Tests
 ```bash
 # Test all scripts can run
-python scripts/coda_model_inference.py --help
-python scripts/coda_sequence_generation.py --help
-python scripts/coda_model_training.py --help
+./env_py3.7/bin/python scripts/coda_model_inference.py --help
+./env_py3.7/bin/python scripts/coda_sequence_generation.py --help
+./env_py3.7/bin/python scripts/coda_model_training.py --help
 
 # Test mock functionality
-python scripts/coda_sequence_generation.py --algorithm MockGeneration --length 100
-python scripts/coda_model_inference.py --model-path dummy --sequences "ATCG" --validate-only
+./env_py3.7/bin/python scripts/coda_sequence_generation.py --algorithm MockGeneration --length 100
+./env_py3.7/bin/python scripts/coda_model_inference.py --sequences "ATCG" --validate-only
 ```
 
 ### Validation Mode
 All scripts support `--validate-only` mode for testing without full execution:
 
 ```bash
-python scripts/coda_model_training.py --data-file test.tsv --output-dir tmp --validate-only
+./env_py3.7/bin/python scripts/coda_model_training.py --data-file test.tsv --output-dir tmp --validate-only
 ```
 
 ## Integration Notes
@@ -189,7 +189,7 @@ These scripts are designed to be easily integrated into MCP servers:
 ### Common Issues
 
 1. **"BODA libraries not available"**
-   - Use mock mode: `--algorithm MockGeneration` for generation
+   - Use the explicitly named `MockGeneration` algorithm only for workflow tests
    - Use validation mode: `--validate-only` for testing
 
 2. **"Model file not found"**
@@ -204,7 +204,7 @@ These scripts are designed to be easily integrated into MCP servers:
 
 Each script provides detailed help:
 ```bash
-python scripts/[script_name].py --help
+./env_py3.7/bin/python scripts/[script_name].py --help
 ```
 
 For detailed documentation, see `reports/step5_scripts.md`.

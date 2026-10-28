@@ -17,10 +17,15 @@ examples/data/
 
 ### Training Data (`training/`)
 
-- **`example_SKNSH_sample.tsv`** - Sample of SKNSH cell line activity data (1000 sequences)
+- **`minimal_train.tsv`** - Schema-valid upstream MPRA smoke fixture
+  - Format: sequence, chr, data_project, three log2FC and three lfcSE columns
+  - Source: Derived from the official MPRA dataset for regression tests
+  - Use: One-epoch real-training smoke tests only, not scientific evaluation
+
+- **`example_SKNSH_sample.tsv`** - Legacy single-activity sample (1000 sequences)
   - Format: sequence, activity (log2FC values)
   - Source: Real MPRA data from CODA repository
-  - Use: Training new CODA models
+  - Use: Exploratory inspection; not accepted by the pinned real-training schema
 
 - **`dummy_train.tsv`** - Synthetic training data
   - Format: Sequence, Random/Fake Score
@@ -69,14 +74,15 @@ All data derived from the CODA (Computational Optimization of DNA Activity) repo
 
 ### Training a Model
 ```bash
-python examples/scripts/model_training.py \
-    --data-file examples/data/training/example_SKNSH_sample.tsv \
-    --output-dir results/training
+bash examples/run_with_env.sh examples/scripts/model_training.py \
+    --data-file examples/data/training/minimal_train.tsv \
+    --output-dir results/training \
+    --max-epochs 1
 ```
 
 ### Running Inference
 ```bash
-python examples/scripts/model_inference.py \
+bash examples/run_with_env.sh examples/scripts/model_inference.py \
     --model-path path/to/trained/model.pt \
     --input-file examples/data/inference/sample_sequences.txt \
     --output-file results/predictions.csv
@@ -84,7 +90,7 @@ python examples/scripts/model_inference.py \
 
 ### Generating Sequences
 ```bash
-python examples/scripts/sequence_generation.py \
+bash examples/run_with_env.sh examples/scripts/sequence_generation.py \
     --model-path path/to/trained/model.pt \
     --algorithm FastSeqProp \
     --target-feature 0 \
@@ -94,8 +100,9 @@ python examples/scripts/sequence_generation.py \
 ## Data Format Requirements
 
 ### Training Data
-- **Required columns**: `sequence`, activity columns (e.g., `K562_log2FC`)
-- **Optional columns**: standard error columns (e.g., `K562_lfcSE`)
+- **Required columns**: `sequence`, `chr`, `data_project`,
+  `K562_log2FC`, `HepG2_log2FC`, `SKNSH_log2FC`,
+  `K562_lfcSE`, `HepG2_lfcSE`, `SKNSH_lfcSE`
 - **Sequence format**: DNA sequences (A, T, C, G)
 - **Activity format**: Numerical values (log2 fold-change recommended)
 

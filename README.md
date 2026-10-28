@@ -28,23 +28,30 @@ This will automatically create both environments and install all dependencies.
 If you prefer manual installation:
 
 ```bash
+# Pin the upstream CODA implementation used by this repository
+git clone https://github.com/sjgosai/boda2.git repo/boda2
+git -C repo/boda2 checkout d74deca7a754f98f5dfefc1fd3f4506fed764947
+
 # Create conda/mamba environments
 mamba create -p ./env python=3.10 -y
 mamba create -p ./env_py3.7 python=3.7.12 -y
 
 # Install MCP dependencies
-./env/bin/pip install fastmcp loguru click pandas numpy tqdm
+./env/bin/pip install -r requirements-mcp.txt
 
 # Install CODA dependencies (legacy environment)
 ./env_py3.7/bin/pip install torch==1.13.1 torchvision==0.14.1 torchaudio==0.13.1 --index-url https://download.pytorch.org/whl/cpu
 ./env_py3.7/bin/pip install -r repo/boda2/requirements.txt
+./env_py3.7/bin/pip install -e repo/boda2
+./env_py3.7/bin/pip install lightning-cloud==0.5.37 lightning-utilities==0.9.0
 ```
 
 ### 2. Quick Test
 
 ```bash
-# Test the server
-python test_server.py
+# Test the server with the pinned environments
+./env/bin/python -m pytest -q
+./env/bin/python test_server.py
 
 # Start development server
 ./env/bin/python -m fastmcp dev src/server.py
@@ -56,10 +63,11 @@ python test_server.py
 # Quick DNA activity prediction
 result = predict_dna_activity(
     sequences=["ATCGATCGATCGTAGCTAG", "GGCCAATTCCGGTTAACC"],
-    model_path="path/to/model.tar.gz"
+    model_path="/data1024/macromnex/evidence/coda_mcp/artifacts/"
+               "malinois_artifacts__20211113_021200__287348.tar.gz"
 )
 
-# Generate optimized sequences
+# Generate workflow-test sequences (explicit mock algorithm)
 sequences = generate_dna_sequences(
     algorithm="MockGeneration",
     length=200,
@@ -160,6 +168,9 @@ For CUDA support, replace the PyTorch installation with:
 
 # Test CODA environment
 ./env_py3.7/bin/python -c "import torch; print(f'PyTorch {torch.__version__} OK')"
+
+# Verify the pinned upstream import
+./env_py3.7/bin/python -c "import boda; print('BODA import OK')"
 ```
 
 ## Quick Start
@@ -178,27 +189,28 @@ mamba run -p ./env python -m fastmcp dev src/server.py
 
 #### Model Training
 ```bash
-python scripts/coda_model_training.py \
-    --data-file examples/data/training/example_SKNSH_sample.tsv \
+./env_py3.7/bin/python scripts/coda_model_training.py \
+    --data-file examples/data/training/minimal_train.tsv \
     --output-dir results/training \
     --training-mode real \
-    --max-epochs 5
+    --max-epochs 1
 ```
 
 #### Model Inference
 ```bash
-python scripts/coda_model_inference.py \
-    --model-path path/to/trained/model.pt \
+./env_py3.7/bin/python scripts/coda_model_inference.py \
+    --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
     --input examples/data/inference/sample_sequences.txt \
     --output results/predictions.csv
 ```
 
 #### Sequence Generation
 ```bash
-python scripts/coda_sequence_generation.py \
-    --algorithm MockGeneration \
+./env_py3.7/bin/python scripts/coda_sequence_generation.py \
+    --model-path /data1024/macromnex/evidence/coda_mcp/artifacts/malinois_artifacts__20211113_021200__287348.tar.gz \
+    --algorithm FastSeqProp \
     --length 200 \
-    --n-proposals 10 \
+    --n-proposals 2 \
     --output results/generated_sequences.csv
 ```
 
@@ -211,42 +223,39 @@ These examples have been tested and verified to work with the current setup:
 First, ensure you're using the proper environment wrapper:
 
 ```bash
-# The environment wrapper handles library paths and Python version selection
-chmod +x examples/run_with_env.sh
+# Invoke through bash so the wrapper works regardless of checkout file mode.
+bash examples/run_with_env.sh --version
 ```
 
 ### Example 1: Data Validation
 
 ```bash
 # Validate training data format and content
-examples/run_with_env.sh -c "
+bash examples/run_with_env.sh -c "
 import pandas as pd
-df = pd.read_csv('examples/data/training/dummy_train.tsv', sep='\t')
+df = pd.read_csv('examples/data/training/minimal_train.tsv', sep='\t')
 print(f'Loaded {len(df)} rows with columns: {list(df.columns)}')
 print(df.head())
 "
-# Expected output: Loaded 200 rows with columns: ['Sequence', 'Random/Fake Score']
+# Expected output: one schema-valid MPRA smoke row
 ```
 
 ### Example 2: Model Training (Standalone Script)
 
 ```bash
 # Activate environment and run training script
-examples/run_with_env.sh examples/scripts/model_training.py \
-    --data-file examples/data/training/dummy_train.tsv \
+bash examples/run_with_env.sh examples/scripts/model_training.py \
+    --data-file examples/data/training/minimal_train.tsv \
     --output-dir results/training \
     --max-epochs 1 \
     --batch-size 32
-
-# Note: Currently fails due to BODA model parameter compatibility
-# Working on parameter fix - see Step 4 execution report
 ```
 
 ### Example 3: Model Inference (Standalone Script)
 
 ```bash
 # Run inference script (requires trained model)
-examples/run_with_env.sh examples/scripts/model_inference.py \
+bash examples/run_with_env.sh examples/scripts/model_inference.py \
     --model-path path/to/model.pt \
     --input-file examples/data/inference/sample_sequences.txt \
     --output-file results/predictions.csv
@@ -258,7 +267,7 @@ examples/run_with_env.sh examples/scripts/model_inference.py \
 
 ```bash
 # Run sequence generation (requires trained model)
-examples/run_with_env.sh examples/scripts/sequence_generation.py \
+bash examples/run_with_env.sh examples/scripts/sequence_generation.py \
     --model-path path/to/model.pt \
     --algorithm FastSeqProp \
     --target-feature 0 \
@@ -275,29 +284,22 @@ If you encounter issues:
 1. **Library Path Errors**: The `examples/run_with_env.sh` wrapper should handle this automatically
 2. **Missing FastMCP**: Scripts now work in standalone mode without FastMCP
 3. **PyTorch Lightning Import**: Scripts handle both old and new import names
-4. **Model Parameter Errors**: See `reports/step4_execution.md` for current status
+4. **Model Parameter Errors**: Use the pinned BODA commit and `bash quick_setup.sh`
 
 ## Usage Examples (MCP Server Mode)
 
 ### 1. Training a New Model
 
 ```python
-from fastmcp import FastMCP
-
-# Connect to MCP server
-client = FastMCP("coda-server")
-
-# Train model
+# `client` is an MCP client connected to src/server.py
 result = client.call_tool("submit_coda_model_training", {
-    "data_file": "examples/data/training/example_SKNSH_sample.tsv",
+    "data_file": "examples/data/training/minimal_train.tsv",
     "output_dir": "results/my_model",
-    "batch_size": 512,
-    "max_epochs": 100,
-    "n_outputs": 3  # K562, HepG2, SKNSH
+    "batch_size": 8,
+    "max_epochs": 1,
 })
 
-print(f"Training completed: {result['status']}")
-print(f"Best Spearman correlation: {result['metrics']['best_spearman']}")
+print(f"Training submitted: {result['status']}, job={result['job_id']}")
 ```
 
 ### 2. Batch Sequence Prediction
@@ -312,7 +314,8 @@ sequences = [
 
 # Run inference
 result = client.call_tool("predict_dna_activity", {
-    "model_path": "results/my_model/best_model.pt",
+    "model_path": "/data1024/macromnex/evidence/coda_mcp/artifacts/"
+                  "malinois_artifacts__20211113_021200__287348.tar.gz",
     "sequences": sequences,
     "batch_size": 128,
     "use_reverse_complement": True
@@ -330,13 +333,14 @@ for pred in result['predictions']:
 
 ```python
 # Generate sequences optimized for K562 cells
-result = client.call_tool("generate_sequences_fast_seqprop", {
-    "model_path": "results/my_model/best_model.pt",
+result = client.call_tool("generate_dna_sequences", {
+    "algorithm": "FastSeqProp",
+    "model_path": "/data1024/macromnex/evidence/coda_mcp/artifacts/"
+                  "malinois_artifacts__20211113_021200__287348.tar.gz",
     "target_feature": 0,  # 0=K562, 1=HepG2, 2=SKNSH
     "length": 200,
-    "n_proposals": 500,
+    "n_proposals": 2,
     "energy_threshold": -0.3,
-    "learning_rate": 0.5
 })
 
 # Get best sequences
@@ -346,43 +350,37 @@ for seq in sequences:
     print(f"Energy: {seq['energy']:.3f}")
 ```
 
-### 4. Algorithm Comparison
+### 4. Background Jobs
 
 ```python
-# Compare generation algorithms
-result = client.call_tool("compare_generation_algorithms", {
-    "model_path": "results/my_model/best_model.pt",
+# Submit work, then poll and retrieve verified artifacts.
+submitted = client.call_tool("submit_dna_sequence_generation", {
+    "algorithm": "MockGeneration",
     "target_feature": 0,
     "length": 200,
-    "n_proposals": 100,
-    "output_dir": "results/comparison"
+    "n_proposals": 2,
+    "output_dir": "results/generation",
 })
-
-# View comparison results
-comparison = result['comparison']
-for algorithm, stats in comparison['success_summary'].items():
-    if 'error' not in stats:
-        print(f"{algorithm}:")
-        print(f"  Generated: {stats['sequences_generated']}")
-        print(f"  Success rate: {stats['success_rate']:.3f}")
-        print(f"  Best energy: {stats['best_energy']:.3f}")
+status = client.call_tool("get_job_status", {"job_id": submitted["job_id"]})
+result = client.call_tool("get_job_result", {"job_id": submitted["job_id"]})
 ```
 
 ## Available MCP Tools
 
 ### Model Training
-- `train_coda_model()` - Train CNN model for regulatory prediction
-- `validate_training_data()` - Validate MPRA dataset format
+- `submit_coda_model_training()` - Train a CNN model for regulatory prediction
+- `get_job_status()`, `get_job_result()`, `get_job_log()`, `cancel_job()` - Track training jobs
 
 ### Model Inference
-- `load_coda_model()` - Load and validate pre-trained model
-- `predict_sequences()` - Batch sequence prediction
-- `evaluate_predictions()` - Evaluate prediction quality
+- `predict_dna_activity()` - Predict activity for provided sequences or an input file
+- `submit_dna_activity_prediction()` - Run prediction as a background job
+- `submit_batch_dna_prediction()` - Predict one or more input files
 
 ### Sequence Generation
-- `generate_sequences_fast_seqprop()` - Gradient-based optimization
-- `generate_sequences_simulated_annealing()` - Stochastic optimization
-- `compare_generation_algorithms()` - Multi-algorithm benchmarking
+- `generate_dna_sequences()` - Run MockGeneration, FastSeqProp, or SimulatedAnnealing synchronously
+- `submit_dna_sequence_generation()` - Run generation as a background job
+- `validate_dna_sequences()` - Validate DNA characters and lengths
+- `get_coda_info()` - Describe available workflows and cell types
 
 ## Demo Data
 
@@ -391,7 +389,8 @@ The repository includes comprehensive demo datasets:
 ```
 examples/data/
 ├── training/           # Training datasets
-│   ├── example_SKNSH_sample.tsv      # Real MPRA data (1000 sequences)
+│   ├── minimal_train.tsv             # Schema-valid real-training smoke fixture
+│   ├── example_SKNSH_sample.tsv      # Legacy sample; not full upstream schema
 │   ├── dummy_train.tsv               # Synthetic training data
 │   ├── dummy_val.tsv                 # Synthetic validation data
 │   └── dummy_test.tsv                # Synthetic test data
@@ -399,7 +398,7 @@ examples/data/
 │   └── sample_sequences.txt          # Batch inference examples
 ├── generation/         # Generation configuration
 │   └── target_features.txt           # Cell type definitions
-└── samples/           # Quick test samples
+└── samples/            # Quick test samples
     └── quick_test_sequences.fasta    # FASTA format examples
 ```
 
@@ -407,9 +406,8 @@ examples/data/
 
 #### Training Data (TSV)
 ```
-sequence    K562_log2FC    HepG2_log2FC    SKNSH_log2FC
-ATCGATCG... -0.25         0.45            1.23
-GGCCAATT... 0.67          -0.12           -0.89
+sequence  chr   data_project  K562_log2FC  HepG2_log2FC  SKNSH_log2FC  K562_lfcSE  HepG2_lfcSE  SKNSH_lfcSE
+ATCG...   chr1  UKBB          -0.25        0.45          1.23          0.10        0.10         0.10
 ```
 
 #### Inference Data (Text/FASTA)

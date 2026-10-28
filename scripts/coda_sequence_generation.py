@@ -1,62 +1,52 @@
 #!/usr/bin/env python3
-"""
-Script: coda_sequence_generation.py
-Description: Clean implementation of CODA sequence generation for DNA design optimization
+"""Generate DNA sequences with CODA MockGeneration or real BODA optimizers."""
 
-Original Use Case: examples/scripts/sequence_generation.py
-Dependencies Removed: FastMCP optional import, simplified BODA generator loading
-Dependencies Inlined: Basic sequence generation utilities (tensor conversion, energy calculation)
+from __future__ import annotations
 
-Note: This script requires BODA generators module which may not be available in all installations.
-Alternative mock generation is provided for testing.
-
-Usage:
-    python scripts/coda_sequence_generation.py --model-path <model_file> --algorithm <algorithm> --output <output_file>
-
-Example:
-    python scripts/coda_sequence_generation.py --model-path model.tar.gz --algorithm MockGeneration --length 200 --output results/generated.csv
-"""
-
-# ==============================================================================
-# Minimal Imports (only essential packages)
-# ==============================================================================
 import argparse
+import contextlib
+import json
 import os
 import sys
+import threading
 from pathlib import Path
-from typing import Union, Optional, Dict, Any, List
-import json
-import warnings
+from typing import Any, Dict, Optional, Union
 
-# Essential scientific packages
 import numpy as np
 import pandas as pd
 import torch
 
-# ==============================================================================
-# Configuration (extracted from use case)
-# ==============================================================================
-DEFAULT_CONFIG = {
-    "algorithm": "MockGeneration",  # Default to mock since generators may not be available
-    "target_feature": 0,  # K562=0, HepG2=1, SKNSH=2
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from scripts.lib.boda_runtime import (
+    load_model_safely,
+    model_device,
+    setup_boda_environment as setup_boda_runtime,
+)
+from scripts.lib.path_utils import validate_output_file
+
+
+DEFAULT_CONFIG: Dict[str, Any] = {
+    "algorithm": "MockGeneration",
+    "target_feature": 0,
     "length": 200,
     "n_proposals": 100,
     "batch_size": 64,
     "max_attempts": 10,
     "energy_threshold": -0.5,
     "output_format": "csv",
-    "use_mock_when_unavailable": True
 }
 
-# Generation algorithm parameters
-ALGORITHM_CONFIGS = {
+ALGORITHM_CONFIGS: Dict[str, Dict[str, Any]] = {
     "FastSeqProp": {
         "n_steps": 200,
         "learning_rate": 0.5,
         "n_samples": 10,
         "bending_factor": 1.0,
         "a_min": -2.0,
-        "a_max": 6.0
+        "a_max": 6.0,
     },
     "SimulatedAnnealing": {
         "n_steps": 2000,
@@ -64,461 +54,394 @@ ALGORITHM_CONFIGS = {
         "gamma": 0.501,
         "bending_factor": 0.0,
         "a_min": -2.0,
-        "a_max": 6.0
+        "a_max": 6.0,
     },
     "MockGeneration": {
         "random_seed": 42,
         "min_gc_content": 0.3,
-        "max_gc_content": 0.7
-    }
+        "max_gc_content": 0.7,
+    },
 }
 
-# ==============================================================================
-# Path Configuration
-# ==============================================================================
-SCRIPT_DIR = Path(__file__).parent
-MCP_ROOT = SCRIPT_DIR.parent
+_TORCH_ARANGE_LOCK = threading.Lock()
 
-# BODA library path configuration - lazily loaded
-BODA_PATHS = {
-    "env_py37": MCP_ROOT / "env_py3.7" / "lib" / "python3.7" / "site-packages",
-    "repo": MCP_ROOT / "repo" / "boda2"
-}
 
-# ==============================================================================
-# Lazy BODA Import Functions
-# ==============================================================================
-def setup_boda_environment():
-    """Set up BODA library path and import core functions."""
-    for path_name, path in BODA_PATHS.items():
-        if path.exists():
-            sys.path.insert(0, str(path))
+def setup_boda_environment() -> Dict[str, Any]:
+    return setup_boda_runtime(include_generators=True)
 
-    try:
-        import boda
-        from boda.common.utils import load_model
 
-        # Try to import generators (may not be available)
-        boda_components = {
-            "boda": boda,
-            "load_model": load_model,
-            "available": True
-        }
+@contextlib.contextmanager
+def _device_aware_arange(device):
+    """Patch the pinned upstream CPU/CUDA index mismatch for one call."""
+    if torch.device(device).type != "cuda":
+        yield
+        return
+    with _TORCH_ARANGE_LOCK:
+        original = torch.arange
 
+        def arange(*args, **kwargs):
+            kwargs.setdefault("device", device)
+            return original(*args, **kwargs)
+
+        torch.arange = arange
         try:
-            from boda.generators import FastSeqProp, SimulatedAnnealing
-            from boda.energy import MinGapEnergy
-            from boda.parameters import StraightThroughParameters, BasicParameters
+            yield
+        finally:
+            torch.arange = original
 
-            boda_components.update({
-                "FastSeqProp": FastSeqProp,
-                "SimulatedAnnealing": SimulatedAnnealing,
-                "MinGapEnergy": MinGapEnergy,
-                "StraightThroughParameters": StraightThroughParameters,
-                "BasicParameters": BasicParameters,
-                "generators_available": True
-            })
-        except ImportError as gen_error:
-            boda_components.update({
-                "generators_available": False,
-                "generators_error": str(gen_error)
-            })
-
-        return boda_components
-
-    except ImportError as e:
-        return {
-            "error": str(e),
-            "available": False,
-            "generators_available": False
-        }
-
-# ==============================================================================
-# Inlined Utility Functions (simplified from repo)
-# ==============================================================================
-def tensor_to_sequence(seq_tensor: torch.Tensor) -> str:
-    """
-    Convert one-hot encoded tensor to DNA sequence string.
-
-    Args:
-        seq_tensor: Tensor of shape (4, length)
-
-    Returns:
-        DNA sequence string
-    """
-    nucleotides = ['A', 'C', 'G', 'T']
-    seq_indices = torch.argmax(seq_tensor, dim=0)
-    return ''.join([nucleotides[idx] for idx in seq_indices])
-
-def sequence_to_tensor(sequence: str) -> torch.Tensor:
-    """
-    Convert DNA sequence string to one-hot encoded tensor.
-
-    Args:
-        sequence: DNA sequence string
-
-    Returns:
-        One-hot tensor of shape (4, len(sequence))
-    """
-    nucleotide_map = {'A': 0, 'C': 1, 'G': 2, 'T': 3}
-    tensor = torch.zeros(4, len(sequence))
-
-    for i, nucleotide in enumerate(sequence.upper()):
-        if nucleotide in nucleotide_map:
-            tensor[nucleotide_map[nucleotide], i] = 1.0
-
-    return tensor
 
 def calculate_gc_content(sequence: str) -> float:
-    """Calculate GC content of DNA sequence."""
-    gc_count = sequence.upper().count('G') + sequence.upper().count('C')
-    return gc_count / len(sequence) if len(sequence) > 0 else 0.0
+    if not sequence:
+        return 0.0
+    return (sequence.upper().count("G") + sequence.upper().count("C")) / len(
+        sequence
+    )
 
-def generate_random_sequence(length: int, gc_content: float = 0.5, seed: int = None) -> str:
-    """
-    Generate random DNA sequence with specified GC content.
 
-    Args:
-        length: Target sequence length
-        gc_content: Target GC content (0.0 to 1.0)
-        seed: Random seed for reproducibility
-
-    Returns:
-        Random DNA sequence
-    """
-    if seed is not None:
-        np.random.seed(seed)
-
-    # Calculate nucleotide probabilities
-    gc_prob = gc_content / 2  # Equal probability for G and C
-    at_prob = (1 - gc_content) / 2  # Equal probability for A and T
-
-    nucleotides = ['A', 'C', 'G', 'T']
-    probabilities = [at_prob, gc_prob, gc_prob, at_prob]
-
-    sequence = np.random.choice(nucleotides, size=length, p=probabilities)
-    return ''.join(sequence)
-
-# ==============================================================================
-# Mock Generation Implementation
-# ==============================================================================
 def mock_sequence_generation(
     length: int,
     n_proposals: int,
     target_feature: int = 0,
-    config: Dict[str, Any] = None
+    config: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    Mock sequence generation for testing when BODA generators are unavailable.
-
-    Args:
-        length: Target sequence length
-        n_proposals: Number of sequences to generate
-        target_feature: Target cell type (affects GC content bias)
-        config: Algorithm configuration
-
-    Returns:
-        Dictionary with generated sequences and mock energies
-    """
     config = config or {}
-
-    # Cell type specific GC content preferences (mock)
-    gc_preferences = {
-        0: 0.45,  # K562 - slightly AT rich
-        1: 0.55,  # HepG2 - slightly GC rich
-        2: 0.50   # SKNSH - balanced
-    }
-
-    target_gc = gc_preferences.get(target_feature, 0.50)
-    seed = config.get("random_seed", 42)
-
+    target_gc = {0: 0.45, 1: 0.55, 2: 0.50}.get(target_feature, 0.50)
+    rng = np.random.default_rng(int(config.get("random_seed", 42)))
     sequences = []
     energies = []
-
-    for i in range(n_proposals):
-        # Generate sequence with some GC variation
-        gc_variation = np.random.normal(0, 0.1)
-        sequence_gc = np.clip(target_gc + gc_variation, 0.2, 0.8)
-
-        sequence = generate_random_sequence(length, sequence_gc, seed + i)
+    for _ in range(n_proposals):
+        gc = float(np.clip(rng.normal(target_gc, 0.1), 0.2, 0.8))
+        probabilities = [(1 - gc) / 2, gc / 2, gc / 2, (1 - gc) / 2]
+        sequence = "".join(
+            rng.choice(list("ACGT"), size=length, p=probabilities)
+        )
         sequences.append(sequence)
-
-        # Mock energy calculation (lower is better)
-        # Bias towards target GC content
-        actual_gc = calculate_gc_content(sequence)
-        gc_penalty = abs(actual_gc - target_gc) * 2.0
-        base_energy = np.random.normal(-1.0, 0.5)
-        energy = base_energy + gc_penalty
-        energies.append(energy)
-
+        energies.append(
+            float(rng.normal(-1.0, 0.5) + abs(calculate_gc_content(sequence) - target_gc) * 2.0)
+        )
     return {
         "sequences": sequences,
         "energies": energies,
         "algorithm": "MockGeneration",
-        "target_feature": target_feature,
-        "parameters": config
     }
 
-# ==============================================================================
-# Core Function (main logic extracted from use case)
-# ==============================================================================
+
+def _real_generation_setup(
+    model_path: Union[str, Path],
+    env: Dict[str, Any],
+    target_feature: int,
+    length: int,
+    config: Dict[str, Any],
+):
+    model = load_model_safely(env, model_path)
+    device = model_device(model)
+    model = model.to(device)
+    model.eval()
+    constants = env["constants"]
+    utils = env["utils"]
+    batch_size = int(config.get("batch_size", 16))
+    data = torch.distributions.OneHotCategorical(
+        logits=torch.randn(batch_size, length, 4, device=device)
+    ).sample().permute(0, 2, 1)
+    left = utils.dna2tensor(constants.MPRA_UPSTREAM[-200:]).unsqueeze(0)
+    right = utils.dna2tensor(constants.MPRA_DOWNSTREAM[:200]).unsqueeze(0)
+    energy = env["MinGapEnergy"](
+        model=model,
+        target_feature=target_feature,
+        bending_factor=config.get("bending_factor", 0.0),
+        a_min=config.get("a_min", float("-inf")),
+        a_max=config.get("a_max", float("inf")),
+    )
+    return model, device, data, left, right, energy
+
+
+def _proposals_to_records(
+    proposals,
+    energies,
+    constants,
+) -> tuple[list[str], list[float]]:
+    indices = torch.argmax(proposals.detach().cpu(), dim=1)
+    sequences = [
+        "".join(constants.STANDARD_NT[index] for index in row)
+        for row in indices.tolist()
+    ]
+    return sequences, [float(value) for value in energies.detach().cpu().tolist()]
+
+
+def run_fast_seqprop_generation(
+    model_path,
+    boda_env,
+    target_feature,
+    length,
+    n_proposals,
+    config,
+) -> Dict[str, Any]:
+    _, device, data, left, right, energy = _real_generation_setup(
+        model_path, boda_env, target_feature, length, config
+    )
+    params = boda_env["StraightThroughParameters"](
+        data=data,
+        n_samples=int(config.get("n_samples", 10)),
+        use_norm=True,
+        use_affine=False,
+        left_flank=left.expand(data.shape[0], -1, -1),
+        right_flank=right.expand(data.shape[0], -1, -1),
+    ).to(device)
+    generator = boda_env["FastSeqProp"](energy_fn=energy, params=params)
+    with _device_aware_arange(device):
+        payload = generator.generate(
+            n_proposals=n_proposals,
+            energy_threshold=float(config.get("energy_threshold", float("inf"))),
+            max_attempts=int(config.get("max_attempts", 100)),
+            n_steps=int(config.get("n_steps", 200)),
+            learning_rate=float(config.get("learning_rate", 0.5)),
+            create_plot=False,
+        )
+    sequences, energies = _proposals_to_records(
+        payload["proposals"], payload["energies"], boda_env["constants"]
+    )
+    return {
+        "sequences": sequences,
+        "energies": energies,
+        "algorithm": "FastSeqProp",
+        "device": str(device),
+    }
+
+
+def run_simulated_annealing_generation(
+    model_path,
+    boda_env,
+    target_feature,
+    length,
+    n_proposals,
+    config,
+) -> Dict[str, Any]:
+    _, device, data, left, right, energy = _real_generation_setup(
+        model_path, boda_env, target_feature, length, config
+    )
+    params = boda_env["BasicParameters"](
+        data=data,
+        left_flank=left.expand(data.shape[0], -1, -1),
+        right_flank=right.expand(data.shape[0], -1, -1),
+    ).to(device)
+    generator = boda_env["SimulatedAnnealing"](
+        params=params,
+        energy_fn=energy,
+        n_positions=int(config.get("n_positions", 5)),
+        a=float(config.get("a", 1.0)),
+        b=float(config.get("b", 1.0)),
+        gamma=float(config.get("gamma", 0.501)),
+    )
+    with _device_aware_arange(device):
+        payload = generator.generate(
+            n_proposals=n_proposals,
+            energy_threshold=float(config.get("energy_threshold", float("inf"))),
+            max_attempts=int(config.get("max_attempts", 100)),
+            n_steps=int(config.get("n_steps", 2000)),
+        )
+    sequences, energies = _proposals_to_records(
+        payload["proposals"], payload["energies"], boda_env["constants"]
+    )
+    return {
+        "sequences": sequences,
+        "energies": energies,
+        "algorithm": "SimulatedAnnealing",
+        "device": str(device),
+    }
+
+
 def run_coda_generation(
-    model_path: Union[str, Path] = None,
+    model_path: Optional[Union[str, Path]] = None,
     algorithm: str = "MockGeneration",
     target_feature: int = 0,
     length: int = 200,
     n_proposals: int = 100,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
-    **kwargs
+    **kwargs: Any,
 ) -> Dict[str, Any]:
-    """
-    Run CODA sequence generation using specified algorithm.
-
-    Args:
-        model_path: Path to pre-trained CODA model (required for non-mock algorithms)
-        algorithm: Generation algorithm ("FastSeqProp", "SimulatedAnnealing", "MockGeneration")
-        target_feature: Target cell type (0=K562, 1=HepG2, 2=SKNSH)
-        length: Target sequence length
-        n_proposals: Number of sequences to generate
-        output_file: Path to save generated sequences as CSV (optional)
-        config: Configuration dict (uses DEFAULT_CONFIG if not provided)
-        **kwargs: Override specific config parameters
-
-    Returns:
-        Dict containing:
-            - status: "success" or "error"
-            - sequences: List of generated sequences with energies
-            - statistics: Summary statistics
-            - output_file: Path to output file (if saved)
-            - metadata: Execution metadata
-
-    Example:
-        >>> result = run_coda_generation(algorithm="MockGeneration", length=200, n_proposals=10)
-        >>> print(len(result['sequences']))
-    """
-    # Setup
-    config = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
-    algorithm_config = ALGORITHM_CONFIGS.get(algorithm, {})
-
-    # Validate inputs
-    if algorithm != "MockGeneration" and (not model_path or not Path(model_path).exists()):
+    merged = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    merged.update(
+        {
+            "algorithm": algorithm,
+            "target_feature": target_feature,
+            "length": length,
+            "n_proposals": n_proposals,
+        }
+    )
+    if algorithm not in ALGORITHM_CONFIGS:
         return {
             "status": "error",
-            "message": f"Model file required for {algorithm} algorithm. Provide --model-path or use --algorithm MockGeneration for testing.",
-            "metadata": {"config": config}
+            "message": f"Unknown algorithm: {algorithm}",
+            "metadata": {"algorithm": algorithm},
+        }
+    if length <= 0 or n_proposals <= 0:
+        return {"status": "error", "message": "length and n_proposals must be positive"}
+
+    algorithm_config = {
+        **ALGORITHM_CONFIGS[algorithm],
+        "energy_threshold": merged["energy_threshold"],
+        "max_attempts": merged["max_attempts"],
+        "batch_size": merged["batch_size"],
+    }
+    try:
+        if algorithm == "MockGeneration":
+            payload = mock_sequence_generation(
+                length, n_proposals, target_feature, algorithm_config
+            )
+            device = "cpu"
+        else:
+            if not model_path or not Path(model_path).is_file():
+                return {
+                    "status": "error",
+                    "message": f"Model file required for {algorithm}",
+                    "metadata": {"algorithm": algorithm},
+                }
+            env = setup_boda_environment()
+            if not env.get("available") or not env.get("generators_available"):
+                return {
+                    "status": "error",
+                    "message": f"BODA generators unavailable: {env.get('error')}",
+                    "metadata": {"algorithm": algorithm},
+                }
+            runner = (
+                run_fast_seqprop_generation
+                if algorithm == "FastSeqProp"
+                else run_simulated_annealing_generation
+            )
+            payload = runner(
+                model_path,
+                env,
+                target_feature,
+                length,
+                n_proposals,
+                algorithm_config,
+            )
+            device = payload["device"]
+    except Exception as exc:
+        return {
+            "status": "error",
+            "message": f"Generation failed: {exc}",
+            "metadata": {"algorithm": algorithm},
         }
 
-    try:
-        # Setup BODA environment if needed
-        if algorithm != "MockGeneration":
-            boda_env = setup_boda_environment()
-            if not boda_env["available"]:
-                if config.get("use_mock_when_unavailable", True):
-                    warnings.warn(f"BODA not available, falling back to MockGeneration: {boda_env.get('error', 'Unknown error')}")
-                    algorithm = "MockGeneration"
-                else:
-                    return {
-                        "status": "error",
-                        "message": f"BODA libraries not available: {boda_env.get('error', 'Unknown error')}",
-                        "metadata": {"config": config}
-                    }
-            elif not boda_env.get("generators_available", False):
-                if config.get("use_mock_when_unavailable", True):
-                    warnings.warn(f"BODA generators not available, falling back to MockGeneration: {boda_env.get('generators_error', 'Module not found')}")
-                    algorithm = "MockGeneration"
-                else:
-                    return {
-                        "status": "error",
-                        "message": f"BODA generators not available: {boda_env.get('generators_error', 'Module not found')}",
-                        "metadata": {"config": config}
-                    }
+    frame = pd.DataFrame(
+        {
+            "sequence": payload["sequences"],
+            "energy": payload["energies"],
+        }
+    )
+    frame["length"] = frame["sequence"].str.len()
+    frame["gc_content"] = frame["sequence"].map(calculate_gc_content)
+    frame = frame.sort_values("energy").reset_index(drop=True)
 
-        # Run generation based on algorithm
-        if algorithm == "MockGeneration":
-            result = mock_sequence_generation(
-                length=length,
-                n_proposals=n_proposals,
-                target_feature=target_feature,
-                config=algorithm_config
-            )
+    threshold = float(merged["energy_threshold"])
+    filtered = frame[frame["energy"] <= threshold]
+    if filtered.empty:
+        return {
+            "status": "error",
+            "message": f"No proposals met energy threshold {threshold}",
+            "statistics": {
+                "total_generated": len(frame),
+                "after_filtering": 0,
+            },
+            "metadata": {"algorithm": algorithm},
+        }
+    frame = filtered
 
-        elif algorithm == "FastSeqProp":
-            # Real BODA FastSeqProp implementation
-            result = run_fast_seqprop_generation(
-                model_path, boda_env, target_feature, length, n_proposals, algorithm_config
-            )
-
-        elif algorithm == "SimulatedAnnealing":
-            # Real BODA SimulatedAnnealing implementation
-            result = run_simulated_annealing_generation(
-                model_path, boda_env, target_feature, length, n_proposals, algorithm_config
-            )
-
-        else:
-            return {
-                "status": "error",
-                "message": f"Unknown algorithm: {algorithm}",
-                "metadata": {"config": config}
-            }
-
-        # Process results
-        sequences = result["sequences"]
-        energies = result["energies"]
-
-        # Create results dataframe
-        results_df = pd.DataFrame({
-            'sequence': sequences,
-            'energy': energies,
-            'length': [len(seq) for seq in sequences],
-            'gc_content': [calculate_gc_content(seq) for seq in sequences]
-        })
-
-        # Sort by energy (best first)
-        results_df = results_df.sort_values('energy', ascending=True)
-
-        # Apply energy threshold filter
-        energy_threshold = config.get("energy_threshold", float('inf'))
-        if energy_threshold != float('inf'):
-            filtered_df = results_df[results_df['energy'] <= energy_threshold]
-            if len(filtered_df) > 0:
-                results_df = filtered_df
-
-        # Save output if requested
-        output_path = None
-        if output_file:
-            output_path = Path(output_file)
+    output_path = None
+    if output_file:
+        try:
+            output_path = validate_output_file(output_file)
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            results_df.to_csv(output_path, index=False)
+            frame.to_csv(output_path, index=False)
+        except (OSError, ValueError) as exc:
+            return {"status": "error", "message": f"Output failed: {exc}"}
 
-        # Calculate summary statistics
-        stats = {
-            "total_generated": len(sequences),
-            "after_filtering": len(results_df),
-            "success_rate": len(results_df) / n_proposals,
+    energies = frame["energy"].to_numpy()
+    return {
+        "status": "success",
+        "message": f"Generated {len(frame)} sequences using {algorithm}",
+        "sequences": frame.to_dict("records"),
+        "statistics": {
+            "total_generated": len(payload["sequences"]),
+            "after_filtering": len(frame),
+            "success_rate": len(frame) / n_proposals,
             "energy_stats": {
                 "mean": float(np.mean(energies)),
                 "std": float(np.std(energies)),
                 "min": float(np.min(energies)),
                 "max": float(np.max(energies)),
-                "threshold": energy_threshold
+                "threshold": threshold,
             },
             "sequence_stats": {
-                "length_mean": float(results_df['length'].mean()),
-                "gc_content_mean": float(results_df['gc_content'].mean()),
-                "gc_content_std": float(results_df['gc_content'].std())
-            }
-        }
+                "length_mean": float(frame["length"].mean()),
+                "gc_content_mean": float(frame["gc_content"].mean()),
+                "gc_content_std": float(frame["gc_content"].std(ddof=0)),
+            },
+        },
+        "output_file": str(output_path) if output_path else None,
+        "metadata": {
+            "algorithm": algorithm,
+            "target_feature": target_feature,
+            "device": device,
+            "energy_threshold": threshold,
+            "config": merged,
+            "model_path": str(model_path) if model_path else None,
+        },
+    }
 
-        return {
-            "status": "success",
-            "message": f"Generated {len(results_df)} sequences using {algorithm}",
-            "sequences": results_df.to_dict('records'),
-            "statistics": stats,
-            "output_file": str(output_path) if output_path else None,
-            "metadata": {
-                "algorithm": algorithm,
-                "target_feature": target_feature,
-                "config": config,
-                "model_path": str(model_path) if model_path else None
-            }
-        }
 
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": f"Generation failed: {str(e)}",
-            "metadata": {
-                "algorithm": algorithm,
-                "config": config
-            }
-        }
+def _emit(result: Dict[str, Any], result_json: Optional[str], json_stdout: bool) -> None:
+    if result_json:
+        target = Path(result_json)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(result, indent=2, default=str) + "\n")
+    if json_stdout:
+        print(json.dumps(result, default=str))
 
-def run_fast_seqprop_generation(model_path, boda_env, target_feature, length, n_proposals, config):
-    """Run FastSeqProp generation (requires BODA generators)."""
-    # This function would implement the real FastSeqProp algorithm
-    # For now, it's a placeholder that could be filled in when generators are available
-    raise NotImplementedError("FastSeqProp requires BODA generators module which is not available")
 
-def run_simulated_annealing_generation(model_path, boda_env, target_feature, length, n_proposals, config):
-    """Run SimulatedAnnealing generation (requires BODA generators)."""
-    # This function would implement the real SimulatedAnnealing algorithm
-    # For now, it's a placeholder that could be filled in when generators are available
-    raise NotImplementedError("SimulatedAnnealing requires BODA generators module which is not available")
-
-# ==============================================================================
-# CLI Interface
-# ==============================================================================
-def main():
-    parser = argparse.ArgumentParser(
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-path", "-m")
+    parser.add_argument(
+        "--algorithm",
+        "-a",
+        default="MockGeneration",
+        choices=sorted(ALGORITHM_CONFIGS),
     )
-    parser.add_argument('--model-path', '-m',
-                       help='Path to pre-trained CODA model (required for non-mock algorithms)')
-    parser.add_argument('--algorithm', '-a', default="MockGeneration",
-                       choices=["MockGeneration", "FastSeqProp", "SimulatedAnnealing"],
-                       help='Generation algorithm')
-    parser.add_argument('--target-feature', '-t', type=int, default=0,
-                       choices=[0, 1, 2],
-                       help='Target cell type: 0=K562, 1=HepG2, 2=SKNSH')
-    parser.add_argument('--length', '-l', type=int, default=200,
-                       help='Target sequence length')
-    parser.add_argument('--n-proposals', '-n', type=int, default=100,
-                       help='Number of sequences to generate')
-    parser.add_argument('--output', '-o',
-                       help='Output CSV file path')
-    parser.add_argument('--config', '-c',
-                       help='Config file (JSON)')
-    parser.add_argument('--energy-threshold', type=float,
-                       help='Energy threshold for filtering sequences')
+    parser.add_argument("--target-feature", "-t", type=int, default=0)
+    parser.add_argument("--length", "-l", type=int, default=200)
+    parser.add_argument("--n-proposals", "-n", type=int, default=100)
+    parser.add_argument("--output", "-o")
+    parser.add_argument("--config", "-c")
+    parser.add_argument("--energy-threshold", type=float)
+    parser.add_argument("--result-json")
+    parser.add_argument("--json", action="store_true")
+    arguments = parser.parse_args()
 
-    args = parser.parse_args()
-
-    # Load config if provided
-    config = {}
-    if args.config:
-        with open(args.config) as f:
-            config = json.load(f)
-
-    # Override config with CLI args
-    config.update({k: v for k, v in vars(args).items()
-                  if v is not None and k not in ['config', 'model_path', 'output']})
-
-    # Run generation
-    print(f"🧬 Generating {args.n_proposals} sequences using {args.algorithm}...")
-    print(f"📐 Target: length={args.length}, feature={args.target_feature}")
-
+    config: Dict[str, Any] = {}
+    if arguments.config:
+        config = json.loads(Path(arguments.config).read_text())
+    if arguments.energy_threshold is not None:
+        config["energy_threshold"] = arguments.energy_threshold
     result = run_coda_generation(
-        model_path=args.model_path,
-        algorithm=args.algorithm,
-        target_feature=args.target_feature,
-        length=args.length,
-        n_proposals=args.n_proposals,
-        output_file=args.output,
-        config=config
+        model_path=arguments.model_path,
+        algorithm=arguments.algorithm,
+        target_feature=arguments.target_feature,
+        length=arguments.length,
+        n_proposals=arguments.n_proposals,
+        output_file=arguments.output,
+        config=config,
     )
+    if not arguments.json:
+        print(
+            f"{result['status']}: {result.get('message', '')}",
+            file=sys.stderr,
+        )
+    _emit(result, arguments.result_json, arguments.json)
+    return 0 if result["status"] == "success" else 1
 
-    if result['status'] == 'success':
-        stats = result['statistics']
-        print(f"✅ Success: {stats['after_filtering']}/{stats['total_generated']} sequences passed filtering")
-        print(f"📊 Energy stats: min={stats['energy_stats']['min']:.3f}, mean={stats['energy_stats']['mean']:.3f}")
-        print(f"🧬 GC content: {stats['sequence_stats']['gc_content_mean']:.3f} ± {stats['sequence_stats']['gc_content_std']:.3f}")
 
-        if result.get('output_file'):
-            print(f"💾 Results saved to: {result['output_file']}")
-
-        # Show first few sequences
-        sequences = result['sequences'][:5]
-        print(f"🔬 Top sequences:")
-        for i, seq_data in enumerate(sequences):
-            seq_preview = seq_data['sequence'][:30] + "..." if len(seq_data['sequence']) > 30 else seq_data['sequence']
-            print(f"   {i+1}. {seq_preview} (E={seq_data['energy']:.3f}, GC={seq_data['gc_content']:.3f})")
-
-        return 0
-    else:
-        print(f"❌ Error: {result['message']}")
-        return 1
-
-if __name__ == '__main__':
-    exit(main())
+if __name__ == "__main__":
+    raise SystemExit(main())

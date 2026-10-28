@@ -82,6 +82,16 @@ def validate_sequences(sequences: List[str]) -> Dict[str, Any]:
     for i, seq in enumerate(sequences):
         seq_clean = seq.upper().strip()
 
+        if not seq_clean:
+            results["invalid_sequences"].append(
+                {
+                    "index": i,
+                    "sequence": "",
+                    "issue": "Empty sequence",
+                }
+            )
+            continue
+
         # Check for valid DNA characters
         invalid_chars = set(seq_clean) - set('ATCGN')
         if invalid_chars:
