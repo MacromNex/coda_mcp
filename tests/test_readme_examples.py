@@ -74,6 +74,7 @@ def test_mcp_python_examples_use_async_client_contract():
 
     assert "await client.call_tool(" in usage
     assert "asyncio.sleep" in usage
+    assert "for _ in range(" in usage
     assert 'submitted["job_id"]' not in usage
     assert 'submitted.data["job_id"]' in usage
 

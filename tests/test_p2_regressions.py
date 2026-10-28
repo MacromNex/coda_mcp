@@ -301,6 +301,25 @@ def test_second_manager_reconciles_stale_metadata_at_startup(tmp_path):
     assert "restart" in status["error"].lower()
 
 
+def test_cancel_pending_job_before_process_registration(tmp_path, monkeypatch):
+    from src.jobs.manager import JobManager
+
+    manager = JobManager(tmp_path / "jobs", interpreter=str(MAIN_PYTHON))
+    monkeypatch.setattr(manager, "_start_job", lambda *args, **kwargs: None)
+    submitted = manager.submit_job(
+        str(tmp_path / "script.py"),
+        {},
+        expected_outputs=[],
+        interpreter=str(MAIN_PYTHON),
+    )
+
+    cancelled = manager.cancel_job(submitted["job_id"])
+    status = manager.get_job_status(submitted["job_id"])
+
+    assert cancelled["status"] == "success"
+    assert status["status"] == "cancelled"
+
+
 def test_readme_tool_names_match_registry():
     from src.server import mcp
 

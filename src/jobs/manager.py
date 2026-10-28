@@ -477,6 +477,19 @@ class JobManager:
                         "status": "success",
                         "message": f"Job {job_id} is already {metadata['status']}",
                     }
+                if metadata.get("status") in {
+                    JobStatus.PENDING.value,
+                    JobStatus.RUNNING.value,
+                }:
+                    metadata["status"] = JobStatus.CANCELLED.value
+                    metadata["completed_at"] = datetime.now().isoformat()
+                    metadata["error"] = "Cancelled by request"
+                    self._save_metadata(job_id, metadata)
+                    self._submitted_jobs.discard(job_id)
+                    return {
+                        "status": "success",
+                        "message": f"Job {job_id} cancelled",
+                    }
                 return {"status": "error", "error": f"Job {job_id} not running"}
             metadata = self._load_metadata(job_id)
             if metadata and metadata.get("status") not in TERMINAL_STATUSES:

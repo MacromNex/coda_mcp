@@ -379,11 +379,13 @@ submitted = await client.call_tool("submit_dna_sequence_generation", {
     "output_dir": "results/generation",
 })
 job_id = submitted.data["job_id"]
-while True:
+for _ in range(120):
     status = (await client.call_tool("get_job_status", {"job_id": job_id})).data
     if status["status"] in {"completed", "failed", "cancelled"}:
         break
     await asyncio.sleep(0.5)
+else:
+    raise TimeoutError(f"Job {job_id} did not finish within 60 seconds")
 result = (await client.call_tool("get_job_result", {"job_id": job_id})).data
 print(status, result)
 ```
