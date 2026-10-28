@@ -44,13 +44,7 @@ class JobManager:
         jobs_dir: Optional[Path] = None,
         interpreter: Optional[str] = None,
     ):
-        self.jobs_dir = Path(
-            jobs_dir
-            or os.environ.get(
-                "CODA_JOBS_DIR",
-                Path(__file__).parent.parent.parent / "jobs",
-            )
-        )
+        self.jobs_dir = Path(jobs_dir or self._default_jobs_dir())
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         project_root = Path(__file__).resolve().parents[2]
         project_python = project_root / "env_py3.7" / "bin" / "python"
@@ -86,7 +80,47 @@ class JobManager:
             "CODA_SCHEDULER_PYTHON", sys.executable
         )
         self._running_jobs: Dict[str, subprocess.Popen] = {}
+        self._submitted_jobs: set[str] = set()
         self._state_lock = threading.RLock()
+        self._reconcile_orphaned_jobs()
+
+    @staticmethod
+    def _default_jobs_dir() -> Path:
+        configured = os.environ.get("CODA_JOBS_DIR")
+        if configured:
+            return Path(configured)
+        runtime_root = os.environ.get("CODA_RUNTIME_ROOT")
+        if runtime_root:
+            return Path(runtime_root) / "jobs"
+        state_root = os.environ.get("XDG_STATE_HOME")
+        if state_root:
+            return Path(state_root) / "coda_mcp" / "jobs"
+        data_root = Path("/data1024/macromnex")
+        if data_root.is_dir():
+            return data_root / "tmp" / "coda_mcp" / "jobs"
+        return Path.home() / ".local" / "state" / "coda_mcp" / "jobs"
+
+    def _reconcile_orphaned_jobs(self) -> None:
+        """Fail persisted running jobs that cannot belong to this process."""
+        interrupted = "Interrupted by server restart before job completion"
+        with self._state_lock:
+            for job_dir in self.jobs_dir.iterdir():
+                if (
+                    job_dir.is_symlink()
+                    or not job_dir.is_dir()
+                    or not JOB_ID_PATTERN.fullmatch(job_dir.name)
+                ):
+                    continue
+                metadata = self._load_metadata(job_dir.name)
+                if not metadata or metadata.get("status") not in {
+                    JobStatus.PENDING.value,
+                    JobStatus.RUNNING.value,
+                }:
+                    continue
+                metadata["status"] = JobStatus.FAILED.value
+                metadata["error"] = interrupted
+                metadata["completed_at"] = datetime.now().isoformat()
+                self._save_metadata(job_dir.name, metadata)
 
     def submit_job(
         self,
@@ -97,10 +131,13 @@ class JobManager:
         interpreter: Optional[str] = None,
         gpu: bool = False,
         timeout_seconds: Optional[float] = None,
+        metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         job_id = uuid.uuid4().hex[:8]
         job_dir = self.jobs_dir / job_id
         job_dir.mkdir(parents=True, exist_ok=False)
+        with self._state_lock:
+            self._submitted_jobs.add(job_id)
 
         metadata = {
             "job_id": job_id,
@@ -116,6 +153,7 @@ class JobManager:
             "interpreter": interpreter or self.interpreter,
             "gpu": gpu,
             "timeout_seconds": timeout_seconds,
+            "request": metadata or {},
         }
         self._save_metadata(job_id, metadata)
         self._start_job(job_id, script_path, args, job_dir, metadata)
@@ -177,6 +215,8 @@ class JobManager:
             with self._state_lock:
                 current = self._load_metadata(job_id)
                 if not current or current.get("status") in TERMINAL_STATUSES:
+                    return
+                if job_id not in self._submitted_jobs:
                     return
                 current["status"] = JobStatus.RUNNING.value
                 current["started_at"] = datetime.now().isoformat()
@@ -250,6 +290,7 @@ class JobManager:
                         current["completed_at"] = datetime.now().isoformat()
                         self._save_metadata(job_id, current)
                     self._running_jobs.pop(job_id, None)
+                    self._submitted_jobs.discard(job_id)
 
         thread = threading.Thread(target=run_job, daemon=True)
         thread.start()
@@ -306,6 +347,21 @@ class JobManager:
         metadata = self._load_metadata(job_id)
         if not metadata:
             return self._invalid_or_missing(job_id)
+        if (
+            metadata.get("status") in {
+                JobStatus.PENDING.value,
+                JobStatus.RUNNING.value,
+            }
+            and job_id not in self._submitted_jobs
+        ):
+            self._finish_job(
+                job_id,
+                JobStatus.FAILED.value,
+                "Interrupted by server restart before job completion",
+            )
+            metadata = self._load_metadata(job_id)
+            if not metadata:
+                return self._invalid_or_missing(job_id)
         result = {
             "job_id": job_id,
             "job_name": metadata.get("job_name"),
@@ -413,6 +469,14 @@ class JobManager:
         with self._state_lock:
             process = self._running_jobs.get(job_id)
             if process is None:
+                metadata = self._load_metadata(job_id)
+                if not metadata:
+                    return self._invalid_or_missing(job_id)
+                if metadata.get("status") in TERMINAL_STATUSES:
+                    return {
+                        "status": "success",
+                        "message": f"Job {job_id} is already {metadata['status']}",
+                    }
                 return {"status": "error", "error": f"Job {job_id} not running"}
             metadata = self._load_metadata(job_id)
             if metadata and metadata.get("status") not in TERMINAL_STATUSES:

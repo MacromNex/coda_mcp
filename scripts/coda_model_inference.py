@@ -25,6 +25,7 @@ from scripts.lib.boda_runtime import (
     setup_boda_environment as setup_boda_runtime,
 )
 from scripts.lib.path_utils import validate_output_file
+from scripts.lib.boda_utils import nested_config
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -120,7 +121,11 @@ def run_coda_inference(
     config: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-    merged = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config_sections = nested_config(config, "inference", "output")
+    config_sections.update(kwargs)
+    merged = {**DEFAULT_CONFIG, **config_sections}
+    if isinstance(config_sections.get("prediction_columns"), list):
+        merged["prediction_columns"] = config_sections["prediction_columns"]
 
     if isinstance(sequences, str):
         sequences = [sequences]

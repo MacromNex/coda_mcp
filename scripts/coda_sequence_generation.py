@@ -26,6 +26,7 @@ from scripts.lib.boda_runtime import (
     setup_boda_environment as setup_boda_runtime,
 )
 from scripts.lib.path_utils import validate_output_file
+from scripts.lib.boda_utils import nested_config
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -254,15 +255,25 @@ def run_simulated_annealing_generation(
 
 def run_coda_generation(
     model_path: Optional[Union[str, Path]] = None,
-    algorithm: str = "MockGeneration",
-    target_feature: int = 0,
-    length: int = 200,
-    n_proposals: int = 100,
+    algorithm: Optional[str] = None,
+    target_feature: Optional[int] = None,
+    length: Optional[int] = None,
+    n_proposals: Optional[int] = None,
     output_file: Optional[Union[str, Path]] = None,
     config: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-    merged = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config_sections = nested_config(config, "generation", "output")
+    config_sections.update(kwargs)
+    merged = {**DEFAULT_CONFIG, **config_sections}
+    algorithm = algorithm or merged.get("default_algorithm") or "MockGeneration"
+    target_feature = int(
+        target_feature if target_feature is not None else merged["target_feature"]
+    )
+    length = int(length if length is not None else merged["length"])
+    n_proposals = int(
+        n_proposals if n_proposals is not None else merged["n_proposals"]
+    )
     merged.update(
         {
             "algorithm": algorithm,
@@ -289,8 +300,15 @@ def run_coda_generation(
             "metadata": {"algorithm": algorithm},
         }
 
+    configured_algorithms = (config or {}).get("algorithms", {})
+    algorithm_overrides = (
+        configured_algorithms.get(algorithm, {})
+        if isinstance(configured_algorithms, dict)
+        else {}
+    )
     algorithm_config = {
         **ALGORITHM_CONFIGS[algorithm],
+        **(algorithm_overrides if isinstance(algorithm_overrides, dict) else {}),
         "energy_threshold": merged["energy_threshold"],
         "max_attempts": merged["max_attempts"],
         "batch_size": merged["batch_size"],
@@ -418,12 +436,12 @@ def main() -> int:
     parser.add_argument(
         "--algorithm",
         "-a",
-        default="MockGeneration",
+        default=None,
         choices=sorted(ALGORITHM_CONFIGS),
     )
-    parser.add_argument("--target-feature", "-t", type=int, default=0)
-    parser.add_argument("--length", "-l", type=int, default=200)
-    parser.add_argument("--n-proposals", "-n", type=int, default=100)
+    parser.add_argument("--target-feature", "-t", type=int)
+    parser.add_argument("--length", "-l", type=int)
+    parser.add_argument("--n-proposals", "-n", type=int)
     parser.add_argument("--output", "-o")
     parser.add_argument("--config", "-c")
     parser.add_argument("--energy-threshold", type=float)

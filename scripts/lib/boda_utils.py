@@ -8,7 +8,7 @@ validation, and utility functions used across all CODA scripts.
 
 import sys
 from pathlib import Path
-from typing import Dict, Any, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 # ==============================================================================
 # Path Configuration
@@ -272,3 +272,22 @@ def load_config(config_file: Union[str, Path], default_config: Dict[str, Any]) -
                 print("Using default configuration")
 
     return config
+
+
+def nested_config(
+    config: Optional[Dict[str, Any]],
+    *sections: str,
+) -> Dict[str, Any]:
+    """Flatten documented config sections without mutating the input."""
+    if not config:
+        return {}
+
+    flattened: Dict[str, Any] = {}
+    for section in sections:
+        value = config.get(section)
+        if isinstance(value, dict):
+            flattened.update(value)
+    for key, value in config.items():
+        if key not in sections and not key.startswith("_"):
+            flattened[key] = value
+    return flattened

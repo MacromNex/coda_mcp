@@ -32,6 +32,7 @@ from scripts.lib.path_utils import (
     validate_input_file,
     validate_output_directory,
 )
+from scripts.lib.boda_utils import nested_config
 
 
 DEFAULT_CONFIG: Dict[str, Any] = {
@@ -234,7 +235,13 @@ def run_coda_training(
     config: Optional[Dict[str, Any]] = None,
     **kwargs: Any,
 ) -> Dict[str, Any]:
-    merged = {**DEFAULT_CONFIG, **(config or {}), **kwargs}
+    config_sections = nested_config(
+        config, "training", "model", "data", "performance"
+    )
+    config_sections.update(kwargs)
+    merged = {**DEFAULT_CONFIG, **config_sections}
+    if "learning_rate" in config_sections and "lr" not in config_sections:
+        merged["lr"] = config_sections["learning_rate"]
     try:
         data_path = validate_input_file(data_file)
         output_path = validate_output_directory(output_dir)

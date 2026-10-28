@@ -114,7 +114,7 @@ coda_mcp/
 **Submit APIs** (long-running operations > 10 minutes):
 - Background execution with job ID tracking
 - Status monitoring and result retrieval
-- Examples: `submit_dna_activity_prediction()`, `submit_model_training()`
+- Examples: `submit_dna_activity_prediction()`, `submit_coda_model_training()`
 
 ### Step 2: Package Manager Setup
 
@@ -385,6 +385,9 @@ result = client.call_tool("get_job_result", {"job_id": submitted["job_id"]})
 - `submit_dna_sequence_generation()` - Run generation as a background job
 - `validate_dna_sequences()` - Validate DNA characters and lengths
 - `get_coda_info()` - Describe available workflows and cell types
+
+### Job Management
+- `list_jobs()` - List persisted jobs, optionally filtered by lifecycle status
 
 ## Demo Data
 

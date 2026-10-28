@@ -43,6 +43,18 @@ def _run_script(
     *,
     gpu: bool,
     timeout: float = 1800,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    del metadata
+    return _run_script_impl(script_name, args, gpu=gpu, timeout=timeout)
+
+
+def _run_script_impl(
+    script_name: str,
+    args: Dict[str, Any],
+    *,
+    gpu: bool,
+    timeout: float = 1800,
 ) -> Dict[str, Any]:
     script_path = SCRIPTS_DIR / script_name
     command = job_manager._build_command(
@@ -221,6 +233,7 @@ def generate_dna_sequences(
         "coda_sequence_generation.py",
         args,
         gpu=algorithm != "MockGeneration",
+        metadata={"energy_threshold": energy_threshold},
     )
 
 
@@ -245,6 +258,12 @@ def submit_dna_activity_prediction(
         return _result_error(str(exc))
     csv_path = run_dir / "predictions.csv"
     result_path = run_dir / "result.json"
+    metadata = {
+        "batch_size": batch_size,
+        "use_reverse_complement": use_reverse_complement,
+        "input_file": input_file,
+        "model_path": model_path,
+    }
     return job_manager.submit_job(
         script_path=str(SCRIPTS_DIR / "coda_model_inference.py"),
         args={
@@ -258,6 +277,7 @@ def submit_dna_activity_prediction(
         job_name=job_name or f"dna_prediction_{Path(input_file).stem}",
         expected_outputs=[str(csv_path), str(result_path)],
         gpu=True,
+        metadata=metadata,
     )
 
 
@@ -291,6 +311,14 @@ def submit_dna_sequence_generation(
         return _result_error(str(exc))
     csv_path = run_dir / "generated_sequences.csv"
     result_path = run_dir / "result.json"
+    metadata = {
+        "algorithm": algorithm,
+        "length": length,
+        "n_proposals": n_proposals,
+        "target_feature": target_feature,
+        "model_path": model_path,
+        "energy_threshold": energy_threshold,
+    }
     return job_manager.submit_job(
         script_path=str(SCRIPTS_DIR / "coda_sequence_generation.py"),
         args={
@@ -306,6 +334,7 @@ def submit_dna_sequence_generation(
         job_name=job_name or f"dna_generation_{algorithm}_{n_proposals}",
         expected_outputs=[str(csv_path), str(result_path)],
         gpu=algorithm != "MockGeneration",
+        metadata=metadata,
     )
 
 
@@ -345,12 +374,20 @@ def submit_coda_model_training(
     }
     if training_mode == "real":
         args["accelerator"] = "gpu"
+    metadata = {
+        "training_mode": training_mode,
+        "max_epochs": max_epochs,
+        "batch_size": batch_size,
+        "lr": lr,
+        "data_file": data_file,
+    }
     return job_manager.submit_job(
         script_path=str(SCRIPTS_DIR / "coda_model_training.py"),
         args=args,
         job_name=job_name or f"coda_training_{Path(data_file).stem}",
         expected_outputs=[str(model_path), str(result_path)],
         gpu=training_mode == "real",
+        metadata=metadata,
     )
 
 
@@ -381,6 +418,11 @@ def submit_batch_dna_prediction(
         for index, value in enumerate(input_files)
     ]
     expected.append(str(result_path))
+    metadata = {
+        "batch_size": batch_size,
+        "input_files": input_files,
+        "model_path": model_path,
+    }
     return job_manager.submit_job(
         script_path=str(SCRIPTS_DIR / "coda_batch_prediction.py"),
         args={
@@ -393,6 +435,7 @@ def submit_batch_dna_prediction(
         job_name=job_name or f"batch_prediction_{len(input_files)}_files",
         expected_outputs=expected,
         gpu=True,
+        metadata=metadata,
     )
 
 
