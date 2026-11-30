@@ -3,14 +3,29 @@
   "image": "coda_mcp:latest",
   "image_size": "8.54GB",
   "gpu": true,
-  "docker_args": ["--gpus", "all", "--ipc=host"],
+  "docker_args": [
+    "--gpus",
+    "all",
+    "--ipc=host"
+  ],
   "docker_volumes": [],
-  "weights_baked": ["/app/models/malinois_artifacts__20211113_021200__287348.tar.gz (Malinois; public GCS bucket tewhey-public-data/CODA_resources; sha256 06e926e42304b8207138f1fb871ec19e0654dcdb6b26a62ed23fe1e9ac8cc592)"],
-  "smoke_test": {"initialize": "pass", "tools_list": 13,
-                 "sync_call": {"tool": "predict_dna_activity", "result": "fail",
-                               "evidence": "Model loads in the image (stdout: 'Loaded model from 20211113_021200 in eval mode'), then the tool fails with \"Inference failed: 'BassetBranched' object is not subscriptable\" (tool bug). Direct check in the image: boda load_model() on cuda, BassetBranched forward on a (2,4,600) batch -> tensor([[0.5894, 0.5478, 0.7581], [0.5282, 0.5535, 0.7551]], device='cuda:0')"},
-                 "async_job": {"tool": "submit_coda_model_training", "result": "pass",
-                               "note": "Harness PASS (job completed, get_job_result ok), but the output is mock: real BODA training raises \"BassetBranched.__init__() got an unexpected keyword argument 'reduction'\" and the script falls back to mock training (tool bug)."}},
+  "weights_baked": [
+    "/app/models/malinois_artifacts__20211113_021200__287348.tar.gz (Malinois; public GCS bucket tewhey-public-data/CODA_resources; sha256 06e926e42304b8207138f1fb871ec19e0654dcdb6b26a62ed23fe1e9ac8cc592)"
+  ],
+  "smoke_test": {
+    "initialize": "pass",
+    "tools_list": 13,
+    "sync_call": {
+      "tool": "predict_dna_activity",
+      "result": "fail",
+      "evidence": "Model loads in the image (stdout: 'Loaded model from 20211113_021200 in eval mode'), then the tool fails with \"Inference failed: 'BassetBranched' object is not subscriptable\" (tool bug). Direct check in the image: boda load_model() on cuda, BassetBranched forward on a (2,4,600) batch -> tensor([[0.5894, 0.5478, 0.7581], [0.5282, 0.5535, 0.7551]], device='cuda:0')"
+    },
+    "async_job": {
+      "tool": "submit_coda_model_training",
+      "result": "pass",
+      "note": "Harness PASS (job completed, get_job_result ok), but the output is mock: real BODA training raises \"BassetBranched.__init__() got an unexpected keyword argument 'reduction'\" and the script falls back to mock training (tool bug)."
+    }
+  },
   "known_issues": [
     "scripts/coda_model_inference.py:141-142 does model_info = load_model(...); model = model_info['model'], but boda.common.utils.load_model returns the nn.Module itself, so every predict_dna_activity / submit_dna_activity_prediction / submit_batch_dna_prediction call fails with \"'BassetBranched' object is not subscriptable\".",
     "src/server.py:150 predict_dna_activity writes sequences to its temp file with a literal backslash-n (f\"{seq}\\\\n\"), so several sequences become one invalid line; input_file works around it.",
@@ -18,7 +33,8 @@
     "scripts/coda_model_training.py:404-410 passes reduction='mean' (and other unsupported kwargs) to BassetBranched, so real training fails and falls back to mock training (mock_model.pt, random metrics). The example TSVs also lack the K562/HepG2/SKNSH_log2FC and chr columns that MPRA_DataModule expects.",
     "validate_dna_sequences returns 'too many values to unpack (expected 2)' (return-value mismatch with scripts/lib/boda_utils.validate_sequences).",
     "boda.common.utils.model_fn prints 'Loaded model from ...' to stdout inside the server process (one non-JSON line on MCP stdout). load_model also unpacks into ./artifacts (cwd /app, made world-writable in the image) and treats any path containing the substring 'gs' as a GCS URL (calls gsutil).",
-    "Local env/ is broken (pandas: No module named 'dateutil') and the scripts expect boda from env_py3.7 site-packages. The image uses one py3.10 env with torch 2.0.1+cu118 and standalone pytorch-lightning 1.9.5 exposed as `lightning.pytorch` through a small shim package, because the lightning==1.9.5 meta-package hard-imports lightning.app (fastapi 0.88 / pydantic v1), which conflicts with fastmcp (pydantic v2)."
+    "Local env/ is broken (pandas: No module named 'dateutil') and the scripts expect boda from env_py3.7 site-packages. The image uses one py3.10 env with torch 2.0.1+cu118 and standalone pytorch-lightning 1.9.5 exposed as `lightning.pytorch` through a small shim package, because the lightning==1.9.5 meta-package hard-imports lightning.app (fastapi 0.88 / pydantic v1), which conflicts with fastmcp (pydantic v2).",
+    "Upstream (Oct 2026) routes GPU jobs through a cluster scheduler at /data1024/macromnex/runtime/gpu/with_gpu.py (CODA_GPU_SCHEDULER); it is not in the image, so GPU submit jobs fail in Docker. CPU jobs and in-process tools are unaffected."
   ],
   "status": "partial"
 }

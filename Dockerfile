@@ -57,6 +57,11 @@ ENV HOME=/tmp \
     MPLCONFIGDIR=/tmp/matplotlib \
     NUMBA_CACHE_DIR=/tmp/numba_cache \
     TORCHINDUCTOR_CACHE_DIR=/tmp/torch_cache \
+    TMPDIR=/tmp \
+    CODA_SCRIPT_PYTHON=/app/env/bin/python \
+    CODA_JOBS_DIR=/app/jobs \
+    CODA_ALLOWED_ROOT=/ \
+    CODA_MODEL_TMP_ROOT=/tmp/coda_mcp \
     PATH=/app/env/bin:$PATH
 ENTRYPOINT []
 CMD ["/app/env/bin/python", "src/server.py"]
