@@ -2,6 +2,26 @@
 
 **CODA (Computational Optimization of DNA Activity)** - A comprehensive MCP (Model Context Protocol) server for DNA sequence analysis, optimization, and regulatory element design using Bayesian optimization frameworks.
 
+## Quick Start with Docker
+
+### Approach 1: Pull Pre-built Image from GitHub
+```bash
+docker pull ghcr.io/macromnex/coda_mcp:latest
+claude mcp add coda -- docker run -i --rm --user `id -u`:`id -g` --gpus all --ipc=host -v `pwd`:`pwd` ghcr.io/macromnex/coda_mcp:latest
+```
+
+### Approach 2: Build Docker Image Locally
+```bash
+git clone https://github.com/MacromNex/coda_mcp.git
+cd coda_mcp
+docker build -t coda_mcp:latest .
+claude mcp add coda -- docker run -i --rm --user `id -u`:`id -g` --gpus all --ipc=host -v `pwd`:`pwd` coda_mcp:latest
+```
+
+**Note:** Run from your project directory; `` `pwd` `` is mounted so the server can read your inputs and write outputs.
+Use absolute paths under that directory for input and output files.
+The pre-trained Malinois MPRA model is baked into the image at `/app/models/malinois_artifacts__20211113_021200__287348.tar.gz`; pass that path as `model_path`.
+
 ## Overview
 
 CODA MCP provides AI assistants with powerful tools for:
